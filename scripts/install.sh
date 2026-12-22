@@ -515,12 +515,6 @@ jobs:
 YAML
 sed "s|@__REF__|@${REF}|" "$tmp_workflow" > "$tmp_rendered"
 
-# Only the starter path carries overrides; other paths leave their files untouched.
-if [ "$CUSTOM_IDENTITY" -eq 1 ] || is_robin_source_repository || \
-  { [ -f "$WORKFLOW_PATH" ] && ! is_robin_workflow "$WORKFLOW_PATH"; }; then
-  ROBIN_WF_SOURCE=""
-fi
-
 # Carry over the consumer's `with:` overrides (e.g. llm-temperature) so re-running the
 # installer never silently reverts documented settings. The splice assumes the heredoc
 # template above has no `with:` key of its own — keep it that way, or teach the splice
