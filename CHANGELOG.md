@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.13.6](https://github.com/antongulin/robin/compare/v2.13.5...v2.13.6) (2026-12-22)
+
+
+### Bug Fixes
+
+* **installer:** keep a customized workflow on a second run ([#156](https://github.com/antongulin/robin/issues/156)) ([698e0c7](https://github.com/antongulin/robin/commit/698e0c7928db809581ab7bf10c960c83c03ede68)), closes [#152](https://github.com/antongulin/robin/issues/152)
+
+
+### Documentation
+
+* say what request-changes does in the standard workflow ([#154](https://github.com/antongulin/robin/issues/154)) ([7dc66e2](https://github.com/antongulin/robin/commit/7dc66e2531a689467d1c5805682e47a06d3bdf23))
+* say where to set request-changes for PAT advisor mode ([432c804](https://github.com/antongulin/robin/commit/432c804f6993a1788a4a0ffd218f0938883e2b05))
+* **security:** say that agent mode also sends the files it reads ([1a5a572](https://github.com/antongulin/robin/commit/1a5a572469af7f865d9623a4af2ac1c23889e8d3))
+* **skill:** describe what Robin can read in both agent modes ([a32e5e6](https://github.com/antongulin/robin/commit/a32e5e6b77ff7547c6787eee2dc8fa22800a3c5c)), closes [#150](https://github.com/antongulin/robin/issues/150)
+
 ## [2.13.5](https://github.com/antongulin/robin/compare/v2.13.4...v2.13.5) (2026-11-23)
 
 
