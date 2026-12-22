@@ -212,18 +212,30 @@ interface Case {
   outputNotContains?: string[];
   exitCode?: number;
   needsDiskThatIgnoresCase?: boolean;
+  // Symlinks in .github/workflows: name to target. They must still be links after the run.
+  links?: Record<string, string>;
 }
 
-// macOS and Windows treat robin.yml and Robin.yml as one file by default, Linux does not.
-const diskIgnoresCase = (() => {
-  const probe = fs.mkdtempSync(path.join(os.tmpdir(), "robin-case-"));
+const probeDisk = (check: (probe: string) => boolean): boolean => {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), "robin-probe-"));
   try {
-    fs.writeFileSync(path.join(probe, "Robin.yml"), "");
-    return fs.existsSync(path.join(probe, "robin.yml"));
+    return check(probe);
+  } catch {
+    return false;
   } finally {
     fs.rmSync(probe, { recursive: true, force: true });
   }
-})();
+};
+// macOS and Windows treat robin.yml and Robin.yml as one file by default, Linux does not.
+const diskIgnoresCase = probeDisk((probe) => {
+  fs.writeFileSync(path.join(probe, "Robin.yml"), "");
+  return fs.existsSync(path.join(probe, "robin.yml"));
+});
+// Windows needs extra rights to create symlinks.
+const canCreateSymlinks = probeDisk((probe) => {
+  fs.symlinkSync("custom.yml", path.join(probe, "robin.yml"));
+  return fs.lstatSync(path.join(probe, "robin.yml")).isSymbolicLink();
+});
 
 const cases: Case[] = [
   { name: "T1 keeps a fully customized robin.yml byte-identical",
@@ -455,6 +467,17 @@ const cases: Case[] = [
     files: { "robin.yml": T18_FIXTURE },
     expectFiles: { "robin.yml": T18_EXPECTED },
     expectArchive: { "robin.yml.disabled": T18_FIXTURE } },
+  { name: "T19a keeps the file that a symlinked robin.yml points to (needs symlinks)",
+    files: { "custom.yml": CUSTOM },
+    links: { "robin.yml": "custom.yml" },
+    expectFiles: { "custom.yml": CUSTOM, "robin.yml": CUSTOM },
+    expectArchive: {},
+    outputContains: ["settings were kept"] },
+  { name: "T19b edits the file that a symlinked robin.yml points to (needs symlinks)",
+    files: { "custom.yml": T4A_FIXTURE },
+    links: { "robin.yml": "custom.yml" },
+    expectFiles: { "custom.yml": T4A_EXPECTED, "robin.yml": T4A_EXPECTED },
+    expectArchive: { "robin.yml.disabled": T4A_FIXTURE } },
 ];
 
 describe.each(installers)("%s installer second run", (_name, command, script) => {
@@ -495,15 +518,22 @@ describe.each(installers)("%s installer second run", (_name, command, script) =>
   });
 
   for (const testCase of cases) {
-    const runCase = testCase.needsDiskThatIgnoresCase && !diskIgnoresCase ? it.skip : it;
+    const cannotRun = (testCase.needsDiskThatIgnoresCase && !diskIgnoresCase)
+      || (testCase.links && !canCreateSymlinks);
+    const runCase = cannotRun ? it.skip : it;
     runCase(testCase.name, () => {
       writeSet(workflowsDir(), testCase.files);
       if (testCase.archive) writeSet(archiveDir(), testCase.archive);
+      const links = Object.entries(testCase.links ?? {});
+      for (const [name, target] of links) fs.symlinkSync(target, path.join(workflowsDir(), name));
 
       const first = runInstaller(testCase.env ?? {});
       const output = `${first.stdout}${first.stderr}`;
       expect(first.status).toBe(testCase.exitCode ?? 0);
       expect(readSet(workflowsDir())).toEqual(testCase.expectFiles);
+      for (const [name, target] of links) {
+        expect(fs.readlinkSync(path.join(workflowsDir(), name))).toBe(target);
+      }
       if (Object.keys(testCase.expectArchive).length === 0) {
         expect(fs.existsSync(archiveDir())).toBe(false);
       } else {

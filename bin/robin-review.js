@@ -481,8 +481,18 @@ if (isRobinSourceRepository) {
     const source = readWorkflow(keptSource);
     const edited = editCurrentWorkflow(analysisFor(keptSource), refOverride);
 
+    // A kept robin.yml that is a symlink needs the file it points to, so that file stays too.
+    const linkTarget = inPlace && fs.lstatSync(workflowPath).isSymbolicLink()
+      ? fs.statSync(workflowPath, { bigint: true })
+      : null;
+    const isLinkTarget = (candidate) => {
+      if (!linkTarget) return false;
+      const listed = fs.statSync(candidate, { bigint: true });
+      return listed.dev === linkTarget.dev && listed.ino === linkTarget.ino;
+    };
+
     for (const candidate of robinWorkflows) {
-      if (inPlace && candidate === listedWorkflowPath) continue;
+      if ((inPlace && candidate === listedWorkflowPath) || isLinkTarget(candidate)) continue;
       archiveWorkflow(candidate);
       workflowChanged = true;
     }

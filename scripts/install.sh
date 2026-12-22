@@ -606,11 +606,15 @@ else
       archive_skip="$(LC_ALL=C find "$WORKFLOW_DIR" -maxdepth 1 -iname 'robin.yml' -print)"
     fi
   fi
+  # A kept robin.yml that is a symlink needs the file it points to, so that file stays too.
+  keep_link_target=0
+  if [ "$KEEP_SOURCE" = "$WORKFLOW_PATH" ] && [ -L "$WORKFLOW_PATH" ]; then keep_link_target=1; fi
 
   if [ -d "$WORKFLOW_DIR" ]; then
     while IFS= read -r candidate; do
       if is_robin_workflow "$candidate"; then
         if [ "$candidate" = "$archive_skip" ]; then continue; fi
+        if [ "$keep_link_target" -eq 1 ] && [ "$candidate" -ef "$WORKFLOW_PATH" ]; then continue; fi
         archive_workflow "$candidate"
         WORKFLOW_CHANGED=1
       fi
