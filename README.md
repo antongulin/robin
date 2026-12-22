@@ -111,19 +111,19 @@ Help me set up Robin in this repository. Robin is a GitHub Action that reviews p
 
 1. Tell me which GitHub repository this is and ask me to confirm it.
 
-2. Look in .github/workflows/ for a workflow that uses antongulin/robin. If there is one, don't run the installer and don't change the file. Tell me how it is set up and whether anything is missing, then go to step 4.
+2. Look in .github/workflows/ for a workflow that uses antongulin/robin. If there is one, don't run the installer and don't change the file. Tell me how it is set up and whether anything is missing. If something has to change, ask me first. Then go to step 4.
 
 3. If there is none, run this from the repository root:
    npx robin-review
    Without Node.js, use: curl -fsSL https://robinreview.dev/install.sh | bash
    It also installs Robin's skill for the coding agents on this computer. Set ROBIN_SKILL=0 to skip that. Then show me which files changed.
 
-4. Ask me to add three repository secrets myself, on GitHub under Settings > Secrets and variables > Actions:
+4. If a workflow you found already has its secrets, skip this step. Otherwise ask me to add three repository secrets myself, on GitHub under Settings > Secrets and variables > Actions:
    LLM_API_KEY, LLM_BASE_URL and LLM_MODEL
    For a free start: a key from openrouter.ai, https://openrouter.ai/api/v1 and openrouter/free.
    Never ask me to paste a key here, and never write one to a file. You may check that the three names exist. Nobody can read the values back. If I can't open that page, tell me that the repository owner or an admin has to add them.
 
-5. Get .github/workflows/robin.yml onto the default branch the way this repository normally does it. Ask me before you push or merge.
+5. Get the changes in .github/ onto the default branch the way this repository normally does it. If nothing changed, skip this step. Ask me before you push or merge.
 
 6. Help me open a small pull request. Then show me the Robin run in the Actions tab and the review on the pull request. "No issues found" also means it worked. After a fix is pushed, the comment /robin asks for another review.
 
@@ -495,7 +495,7 @@ For a **direct action step** (`uses: antongulin/robin@…`):
 | --- | --- |
 | `@main` | Latest changes on the default branch |
 | `@v2` | Latest `2.x` release (updated on each release) |
-| `@v2.13.5` | Exact release pin with the default of `auto` |
+| `@v2.13.6` | Exact release pin with the default of `auto` |
 | `@v2.12.4` | Exact release pin with the default of `off` |
 | Full commit SHA | The action implementation at that commit |
 
