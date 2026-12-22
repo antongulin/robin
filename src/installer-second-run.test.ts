@@ -122,6 +122,9 @@ const T4A_EXPECTED = rep(T4A_FIXTURE, "permissions:\n", "permissions:\n  actions
 // T4b: workflow-level block with only contents: read; two lines are missing.
 const T4B_FIXTURE = rep(CUSTOM, PERMS_COMPLETE, "permissions:\n  contents: read");
 const T4B_EXPECTED = rep(T4B_FIXTURE, "permissions:\n", "permissions:\n  actions: read\n  pull-requests: write\n");
+// T4c: two callers share one incomplete workflow-level block.
+const T4C_FIXTURE = rep(T3B_FIXTURE, "  actions: read\n", "");
+const T4C_EXPECTED = rep(T4C_FIXTURE, "permissions:\n", "permissions:\n  actions: read\n");
 // T5a: job-level block missing actions: read beside a complete workflow-level block.
 const T5A_FIXTURE = rep(CUSTOM, REVIEW_JOB, "  review:\n    permissions:\n      contents: read\n      pull-requests: write\n" + USES_MAIN);
 const T5A_EXPECTED = rep(T5A_FIXTURE, "    permissions:\n", "    permissions:\n      actions: read\n");
@@ -247,6 +250,10 @@ const cases: Case[] = [
     files: { "robin.yml": T4B_FIXTURE },
     expectFiles: { "robin.yml": T4B_EXPECTED },
     expectArchive: { "robin.yml.disabled": T4B_FIXTURE } },
+  { name: "T4c adds the missing line once when two callers share the block",
+    files: { "robin.yml": T4C_FIXTURE },
+    expectFiles: { "robin.yml": T4C_EXPECTED },
+    expectArchive: { "robin.yml.disabled": T4C_FIXTURE } },
   { name: "T5a adds actions: read to the job-level block only",
     files: { "robin.yml": T5A_FIXTURE },
     expectFiles: { "robin.yml": T5A_EXPECTED },
@@ -373,6 +380,13 @@ const cases: Case[] = [
     expectFiles: { "robin.yml": CUSTOM_V2 },
     expectArchive: {},
     outputContains: ["settings were kept"] },
+  { name: "refuses an invalid ROBIN_REF before any change",
+    files: { "robin.yml": CUSTOM },
+    env: { ROBIN_REF: "main\njobs: {}" },
+    exitCode: 1,
+    expectFiles: { "robin.yml": CUSTOM },
+    expectArchive: {},
+    outputContains: ["Invalid ROBIN_REF"] },
   { name: "T16a accepts a complete one-line permissions map",
     files: { "robin.yml": T16A_FIXTURE },
     expectFiles: { "robin.yml": T16A_FIXTURE },

@@ -255,7 +255,9 @@ const editCurrentWorkflow = (analysis, override) => {
   }
   return {
     text: output.join("\n"),
-    edits: [...edits],
+    // Fixed order, so two jobs that lack different lines still give a stable list.
+    edits: [`ref: ${override}`, ...permissionNeeds.map((need) => `added ${need.line}`)]
+      .filter((edit) => edits.has(edit)),
     warnings: permissionNeeds.filter((need) => warnings.has(need.key)),
   };
 };
@@ -434,9 +436,9 @@ const archiveWorkflow = (source) => {
 const copyWorkflowToArchive = (source) => {
   const original = readWorkflow(source);
   const destination = archiveDestination(source, original);
+  archivedWorkflowCount += 1;
   if (fs.existsSync(destination)) return { destination, copied: false };
   fs.copyFileSync(source, destination);
-  archivedWorkflowCount += 1;
   return { destination, copied: true };
 };
 
