@@ -255,8 +255,12 @@ non-Mistral hosts; keep them unedited.
 
 Installers preserve complete custom identity workflows (explicit token mappings, App
 token steps, or inherited secrets), including their refs, rather than reconstructing
-them. Keep the shell and npm preservation tests in sync. The website's `public/install.sh`
-is a shipped copy of `scripts/install.sh`; publish matching changes in `robin-website`.
+them. Both also keep a current caller (`robin.yml`, or the only file under another name,
+that calls `review.yml` on a ref other than `v0`) byte for byte, except for a non-empty
+`ROBIN_REF` and a missing permission Robin needs. Change both installers together with the
+case table in `src/installer-second-run.test.ts`, which runs against both. The website's
+`public/install.sh` is a shipped copy of `scripts/install.sh`; publish matching changes in
+`robin-website`.
 
 ## Maintainers: release-notes upkeep (automatic)
 

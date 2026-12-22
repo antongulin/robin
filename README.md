@@ -77,9 +77,15 @@ older Robin or Universal Code Reviewer workflow under another name, it moves tha
 `.github/robin-workflow-archive/` (where GitHub cannot trigger it) before creating the
 canonical workflow. Inspect the archived copy, then remove it after confirming the
 migration. An unrelated file already using the canonical path is never overwritten.
-Run an installer separately in every repository that should use Robin. Re-running it is
-safe and idempotent — your workflow ref and any `with:` overrides (for example
-`llm-temperature`) are preserved.
+Run an installer separately in every repository that should use Robin.
+
+Re-running it is safe. A workflow that already calls Robin's `review.yml` keeps your
+triggers, secret and variable names, `with:` settings and other jobs. The installer edits
+only two things in it: the workflow ref when you set `ROBIN_REF`, and a missing permission
+that Robin needs. Before an edit it copies the previous version to
+`.github/robin-workflow-archive/`. See
+[Rerunning an installer](docs/ADVANCED.md#rerunning-an-installer) for the details.
+
 You still need to add the three secrets — do **Steps 1 and 2** below, then commit and push.
 You can **skip Step 3**: the installer already did it.
 
