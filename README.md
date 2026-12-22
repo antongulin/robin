@@ -104,17 +104,32 @@ implementation or keep diff-only mode across updates.
 
 ## For AI coding agents
 
-Using Cursor, Copilot, Claude Code, or similar? Copy this prompt after secrets are set:
+Using Claude Code, Cursor, Copilot or a similar assistant? Open it in the project you want reviewed and paste this. You don't need a coding assistant for Robin: [Quick install](#quick-install) covers the same steps by hand.
 
 ```text
-Add Robin to this repository.
-- Workflow file: .github/workflows/robin.yml
-- Reusable workflow: antongulin/robin/.github/workflows/review.yml@main
-- Action ref if needed: antongulin/robin@main
-- Secrets: LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
-- Do NOT use @v0 or any v0 tag
-- Do NOT use pull_request_target
-Read AGENTS.md in the robin repo for full rules.
+Help me set up Robin in this repository. Robin is a GitHub Action that reviews pull requests.
+
+1. Tell me which GitHub repository this is and ask me to confirm it.
+
+2. Look in .github/workflows/ for a workflow that uses antongulin/robin. If there is one, don't run the installer and don't change the file. Tell me how it is set up and whether anything is missing, then go to step 4.
+
+3. If there is none, run this from the repository root:
+   npx robin-review
+   Without Node.js, use: curl -fsSL https://robinreview.dev/install.sh | bash
+   It also installs Robin's skill for the coding agents on this computer. Set ROBIN_SKILL=0 to skip that. Then show me which files changed.
+
+4. Ask me to add three repository secrets myself, on GitHub under Settings > Secrets and variables > Actions:
+   LLM_API_KEY, LLM_BASE_URL and LLM_MODEL
+   For a free start: a key from openrouter.ai, https://openrouter.ai/api/v1 and openrouter/free.
+   Never ask me to paste a key here, and never write one to a file. You may check that the three names exist. Nobody can read the values back. If I can't open that page, tell me that the repository owner or an admin has to add them.
+
+5. Get .github/workflows/robin.yml onto the default branch the way this repository normally does it. Ask me before you push or merge.
+
+6. Help me open a small pull request. Then show me the Robin run in the Actions tab and the review on the pull request. "No issues found" also means it worked. After a fix is pushed, the comment /robin asks for another review.
+
+Installing Robin does not review anything by itself. The first review comes with the first pull request.
+Don't use an @v0 tag or pull_request_target.
+Full rules: https://github.com/antongulin/robin/blob/main/AGENTS.md
 ```
 
 ## Setup in 3 steps
