@@ -143,6 +143,18 @@ describe("curl installer", () => {
       "name: Robin",
       "jobs:",
       "  review:",
+      "    uses: antongulin/robin/.github/workflows/review.yml@v2",
+      "    with:",
+      '      llm-temperature: "1" # Kimi accepts only 1',
+      "    secrets:",
+      "      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}",
+      "",
+    ].join("\n");
+    fs.writeFileSync(workflowPath, input);
+    const expected = [
+      "name: Robin",
+      "jobs:",
+      "  review:",
       "    permissions:",
       "      actions: read",
       "      contents: read",
@@ -154,14 +166,15 @@ describe("curl installer", () => {
       "      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}",
       "",
     ].join("\n");
-    fs.writeFileSync(workflowPath, input);
 
     const output = run();
     const canonical = fs.readFileSync(workflowPath, "utf8");
 
     expect(output).not.toContain("Preserved existing");
-    expect(canonical).toBe(input);
-    expect(fs.existsSync(path.join(dir, ".github", "robin-workflow-archive"))).toBe(false);
+    expect(canonical).toBe(expected);
+    expect(
+      fs.readFileSync(path.join(dir, ".github", "robin-workflow-archive", "robin.yml.disabled"), "utf8"),
+    ).toBe(input);
   });
 
   it("is idempotent when the canonical workflow already carries a with: block", () => {
@@ -291,6 +304,17 @@ describe("curl installer", () => {
       "name: Robin",
       "jobs:",
       "  review:",
+      "    uses: antongulin/robin/.github/workflows/review.yml@main",
+      "    with:",
+      "    secrets:",
+      "      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}",
+      "",
+    ].join("\n");
+    fs.writeFileSync(workflowPath, input);
+    const expected = [
+      "name: Robin",
+      "jobs:",
+      "  review:",
       "    permissions:",
       "      actions: read",
       "      contents: read",
@@ -301,12 +325,13 @@ describe("curl installer", () => {
       "      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}",
       "",
     ].join("\n");
-    fs.writeFileSync(workflowPath, input);
 
     run();
 
-    expect(fs.readFileSync(workflowPath, "utf8")).toBe(input);
-    expect(fs.existsSync(path.join(dir, ".github", "robin-workflow-archive"))).toBe(false);
+    expect(fs.readFileSync(workflowPath, "utf8")).toBe(expected);
+    expect(
+      fs.readFileSync(path.join(dir, ".github", "robin-workflow-archive", "robin.yml.disabled"), "utf8"),
+    ).toBe(input);
   });
 
   it("preserves nothing when multiple Robin workflows make the source ambiguous", () => {
