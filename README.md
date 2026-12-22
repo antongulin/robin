@@ -35,7 +35,7 @@ You need a project on GitHub and [Node.js](https://nodejs.org/) on your computer
 npx robin-review
 ```
 
-This creates one file in your project, `.github/workflows/robin.yml`. It also installs Robin's [companion skill](#robin-in-your-editor) for the coding agents on your computer. To skip the skill, set the environment variable `ROBIN_SKILL=0` first.
+This creates Robin's workflow file, `.github/workflows/robin.yml`. It also installs Robin's [companion skill](#robin-in-your-editor) for the coding agents on your computer. To skip the skill, set the environment variable `ROBIN_SKILL=0` first.
 
 **2. Add three secrets on GitHub.** Open your project's repository on GitHub and go to **Settings → Secrets and variables → Actions**. Click **New repository secret** once for each row:
 
@@ -47,7 +47,7 @@ This creates one file in your project, `.github/workflows/robin.yml`. It also in
 
 Enter the key only on that GitHub page. Never put it in a file, a pull request or a chat.
 
-**3. Get the workflow onto your default branch,** usually `main`. Commit `.github/workflows/robin.yml` and push it, or merge it the way you normally do.
+**3. Get the workflow onto your default branch,** usually `main`. Commit the changes in your project's `.github` folder and push them, or merge them the way you normally do.
 
 **4. Open a small pull request.** Make a change on a new branch and open a pull request. Robin starts by itself. You can follow the run in the **Actions** tab.
 
@@ -89,7 +89,7 @@ canonical workflow. Inspect the archived copy, then remove it after confirming t
 migration. An unrelated file already using the canonical path is never overwritten.
 Run an installer separately in every repository that should use Robin.
 
-Re-running it is safe. A workflow that already calls Robin's `review.yml` on a ref
+Re-running it is safe. A `robin.yml` that already calls Robin's `review.yml` on a ref
 other than `v0` keeps your triggers, secret and variable names, `with:` settings and
 other jobs. The installer edits only two things in it: the workflow ref when you set
 `ROBIN_REF`, and a missing permission that Robin needs. Before an edit it copies the
