@@ -4,27 +4,15 @@
 
 # Robin
 
-Free AI code reviews for every pull request. You bring an API key; Robin reviews show up like a teammate left comments.
+Working on your own? Robin gives you a second pair of eyes on the code you or your coding assistant want to merge. When you open a pull request (a proposed change on GitHub), Robin reviews it and leaves comments there, like a teammate would.
+
+Robin is free and open source. You bring an API key for an AI provider, and there is a free option.
 
 [![Self-Test](https://github.com/antongulin/robin/actions/workflows/self-test.yml/badge.svg)](https://github.com/antongulin/robin/actions/workflows/self-test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node 24](https://img.shields.io/badge/runtime-node24-brightgreen.svg)](action.yml)
 
-> [!IMPORTANT]
-> **Default change on `main` and from v2.13.0:** When you leave `agent-mode` unset in both inputs and repository config, Robin now uses `auto`. The model can read callers, types and tests before reporting findings.
->
-> Reviews may make extra model requests, take longer and use more tokens, runner time and network traffic. Files read through tools go to your configured LLM endpoint. Tool support alone does not ensure good reviews or enough context capacity. For weak, local or small-context models, start with explicit diff-only mode:
->
-> ```yaml
-> # .github/robin.yml on the PR base branch
-> agent-mode: off
-> ```
->
-> **Request defaults:** the estimated request guard is **off** by default, so an unset `max-output-tokens` leaves the output cap to the provider/model. Set a positive `estimated-request-token-budget` to enable the estimate, its derived output cap (up to **32,000 tokens** when `max-output-tokens` is unset) and safety headroom of `ceil(budget / 16)`. Both raw diff allowances default to **500,000 characters**. These are configurable estimates, not model context guarantees. Total usage across turns/retries can exceed any per-request budget. See [request budgets](docs/ADVANCED.md#estimated-request-budget).
->
-> `estimated-request-token-budget: off` remains valid and matches the default. It turns off only the local estimate, its safety headroom and its derived output cap; an explicit `max-output-tokens`, both raw diff caps, agent turn limits, the agent deadline and the working-history target still apply. Older reusable workflows may explicitly forward `50000`; Robin preserves that value.
->
-> A nonblank workflow/action input overrides this file; change an existing `agent-mode: auto` input to `agent-mode: "off"` too. Some tagged reusable workflows call the action at `@main` and can receive this change before the release. See the [migration and model compatibility guide](docs/ADVANCED.md#default-change-and-migration) for input snippets, fallback limits and pin behavior. `/summary` stays single-shot.
+> **Already using Robin?** Since v2.13.0 the model can read files in your repository by default. See [what changed in v2.13](#what-changed-in-v213) and the [migration guide](docs/ADVANCED.md#default-change-and-migration).
 
 ## What you get
 
@@ -36,6 +24,83 @@ Free AI code reviews for every pull request. You bring an API key; Robin reviews
 When there's nothing worth flagging, Robin reports **No issues found**.
 
 You are **not** signing up for a separate review bot service. The workflow runs in your repo and calls the AI URL you configure.
+
+## Quick install
+
+You need a project on GitHub and [Node.js](https://nodejs.org/) on your computer. No Node.js? See [other ways to install](#other-ways-to-install).
+
+**1. Add Robin to your project.** In a terminal, go to the root folder of the project you want reviewed and run:
+
+```bash
+npx robin-review
+```
+
+This creates Robin's workflow file, `.github/workflows/robin.yml`. It also installs Robin's [companion skill](#robin-in-your-editor) for the coding agents on your computer. To skip the skill, set the environment variable `ROBIN_SKILL=0` first.
+
+**2. Add three secrets on GitHub.** Open your project's repository on GitHub and go to **Settings → Secrets and variables → Actions**. Click **New repository secret** once for each row:
+
+| Secret name | Value for a free start |
+| --- | --- |
+| `LLM_API_KEY` | Your key from [openrouter.ai](https://openrouter.ai/) (`sk-or-...`) |
+| `LLM_BASE_URL` | `https://openrouter.ai/api/v1` |
+| `LLM_MODEL` | `openrouter/free` |
+
+Enter the key only on that GitHub page. Never put it in a file, a pull request or a chat.
+
+**3. Get the workflow onto your default branch,** usually `main`. Commit the changes in your project's `.github` folder and push them, or merge them the way you normally do.
+
+**4. Open a small pull request.** Make a change on a new branch and open a pull request. Robin starts by itself. You can follow the run in the **Actions** tab.
+
+**5. Read the review** on the pull request:
+
+| What you see | What to do |
+| --- | --- |
+| Comments on your code | Check each one. Fix what is right and skip what is not. Push the fix, then comment `/robin` for another review |
+| **No issues found** | Robin finished and had nothing to flag |
+| No review | Open the **Actions** tab, open the Robin run and read the error. Then see [Something went wrong?](#something-went-wrong) |
+
+Pushing more commits does not start another review. Comment `/robin` when you want one, or set Robin to [review every push](docs/ADVANCED.md#review-every-push-opt-in).
+
+### What it costs and what it sends
+
+- **Cost:** Robin has no subscription and charges nothing. Your AI provider may charge for the model you choose, and GitHub may charge for [Actions minutes](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+- **Data:** Robin sends the pull request's changes to the AI provider you configure. By default the model can also read other files in the repository, and what it reads goes to the same provider. To send only the changes, set [`agent-mode: off`](docs/ADVANCED.md#default-change-and-migration).
+
+### Other ways to install
+
+- **Without Node.js:** from the root folder of your project, run the command below, then continue with step 2 above.
+
+  ```bash
+  curl -fsSL https://robinreview.dev/install.sh | bash
+  ```
+
+- **With a coding agent:** copy [this prompt](#for-ai-coding-agents).
+- **By hand:** follow [Setup in 3 steps](#setup-in-3-steps).
+
+You can read the installers first: [bin/robin-review.js](bin/robin-review.js) (npm) and [scripts/install.sh](scripts/install.sh) (curl).
+
+### Running an installer again
+
+Either one keeps a single canonical `.github/workflows/robin.yml` and installs or updates
+the [companion chat skill](#robin-in-your-editor) in your coding agents. If it finds an
+older Robin or Universal Code Reviewer workflow under another name, it moves that file to
+`.github/robin-workflow-archive/` (where GitHub cannot trigger it) before creating the
+canonical workflow. Inspect the archived copy, then remove it after confirming the
+migration. An unrelated file already using the canonical path is never overwritten.
+Run an installer separately in every repository that should use Robin.
+
+Re-running it is safe. A `robin.yml` that already calls Robin's `review.yml` on a ref
+other than `v0` keeps your triggers, secret and variable names, `with:` settings and
+other jobs. The installer edits only two things in it: the workflow ref when you set
+`ROBIN_REF`, and a missing permission that Robin needs. Before an edit it copies the
+previous version to `.github/robin-workflow-archive/`. See
+[Rerunning an installer](docs/ADVANCED.md#rerunning-an-installer) for the details.
+
+**Auto-updates:** the generated workflow references
+`antongulin/robin/.github/workflows/review.yml@main` and follows changes on `main`.
+`ROBIN_REF=v2 npx robin-review` selects the floating v2 workflow ref. That workflow
+still calls the action at `@main`; see [Version pins](#version-pins) to pin the action
+implementation or keep diff-only mode across updates.
 
 ## For AI coding agents
 
@@ -52,54 +117,9 @@ Add Robin to this repository.
 Read AGENTS.md in the robin repo for full rules.
 ```
 
-## Quick install
-
-> [!IMPORTANT]
-> Run the installer from the root of the Git repository you want Robin to review — not
-> from your home directory. The workflow and secrets are configured once per repository;
-> the companion agent skill is installed globally once per machine.
-
-From the target repository, run either:
-
-```bash
-npx robin-review
-```
-
-or, without Node.js:
-
-```bash
-curl -fsSL https://robinreview.dev/install.sh | bash
-```
-
-Either one keeps a single canonical `.github/workflows/robin.yml` and installs or updates
-the [companion chat skill](#robin-in-your-editor) in your coding agents. If it finds an
-older Robin or Universal Code Reviewer workflow under another name, it moves that file to
-`.github/robin-workflow-archive/` (where GitHub cannot trigger it) before creating the
-canonical workflow. Inspect the archived copy, then remove it after confirming the
-migration. An unrelated file already using the canonical path is never overwritten.
-Run an installer separately in every repository that should use Robin.
-
-Re-running it is safe. A workflow that already calls Robin's `review.yml` keeps your
-triggers, secret and variable names, `with:` settings and other jobs. The installer edits
-only two things in it: the workflow ref when you set `ROBIN_REF`, and a missing permission
-that Robin needs. Before an edit it copies the previous version to
-`.github/robin-workflow-archive/`. See
-[Rerunning an installer](docs/ADVANCED.md#rerunning-an-installer) for the details.
-
-You still need to add the three secrets — do **Steps 1 and 2** below, then commit and push.
-You can **skip Step 3**: the installer already did it.
-
-**Auto-updates:** the generated workflow references
-`antongulin/robin/.github/workflows/review.yml@main` and follows changes on `main`.
-`ROBIN_REF=v2 npx robin-review` selects the floating v2 workflow ref. That workflow
-still calls the action at `@main`; see [Version pins](#version-pins) to pin the action
-implementation or keep diff-only mode across updates.
-
-Prefer to do it by hand, or read the installer first? It's
-[bin/robin-review.js](bin/robin-review.js) (npm) / [scripts/install.sh](scripts/install.sh)
-(curl) — or follow the manual 3 steps instead.
-
 ## Setup in 3 steps
+
+Use these steps to set Robin up by hand. If you ran an installer, follow [Quick install](#quick-install) instead: it already created the workflow file.
 
 ### Step 1 — Get an API key (free option)
 
@@ -172,6 +192,23 @@ By default Robin reviews when the PR opens (and on `/review`), not on every push
 
 > [!IMPORTANT]
 > Use **`@main`** to follow the default branch, or choose a workflow ref from [releases](https://github.com/antongulin/robin/releases). A reusable-workflow tag does not pin its nested action at `@main`. Do **not** use `@v0`. See [Version pins](#version-pins) below.
+
+## What changed in v2.13
+
+**Default change on `main` and from v2.13.0:** When you leave `agent-mode` unset in both inputs and repository config, Robin now uses `auto`. The model can read callers, types and tests before reporting findings.
+
+Reviews may make extra model requests, take longer and use more tokens, runner time and network traffic. Files read through tools go to your configured LLM endpoint. Tool support alone does not ensure good reviews or enough context capacity. For weak, local or small-context models, start with explicit diff-only mode:
+
+```yaml
+# .github/robin.yml on the PR base branch
+agent-mode: off
+```
+
+**Request defaults:** the estimated request guard is **off** by default, so an unset `max-output-tokens` leaves the output cap to the provider/model. Set a positive `estimated-request-token-budget` to enable the estimate, its derived output cap (up to **32,000 tokens** when `max-output-tokens` is unset) and safety headroom of `ceil(budget / 16)`. Both raw diff allowances default to **500,000 characters**. These are configurable estimates, not model context guarantees. Total usage across turns/retries can exceed any per-request budget. See [request budgets](docs/ADVANCED.md#estimated-request-budget).
+
+`estimated-request-token-budget: off` remains valid and matches the default. It turns off only the local estimate, its safety headroom and its derived output cap; an explicit `max-output-tokens`, both raw diff caps, agent turn limits, the agent deadline and the working-history target still apply. Older reusable workflows may explicitly forward `50000`; Robin preserves that value.
+
+A nonblank workflow/action input overrides this file; change an existing `agent-mode: auto` input to `agent-mode: "off"` too. Some tagged reusable workflows call the action at `@main` and can receive this change before the release. See the [migration and model compatibility guide](docs/ADVANCED.md#default-change-and-migration) for input snippets, fallback limits and pin behavior. `/summary` stays single-shot.
 
 ## LLM usage reports
 
