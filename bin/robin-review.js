@@ -12,32 +12,42 @@
 const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
+
 const info = (msg) => console.log("\x1b[0;32mRobin: " + msg + "\x1b[0m");
 const warn = (msg) => console.log("\x1b[0;33mRobin: " + msg + "\x1b[0m");
 const die = (msg) => {
   console.error("\x1b[0;31mRobin: " + msg + "\x1b[0m");
   process.exit(1);
 };
+
 const refOverride = process.env.ROBIN_REF || "";
 const ref = refOverride || "main";
 if (!/^[A-Za-z0-9._/-]{1,100}$/.test(ref)) die("Invalid ROBIN_REF: " + JSON.stringify(ref));
+
 let root;
 try {
-  root = cp.execSync("git rev-parse --show-toplevel", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  root = cp
+    .execSync("git rev-parse --show-toplevel", { stdio: ["ignore", "pipe", "ignore"] })
+    .toString()
+    .trim();
 } catch {
   die("Not a git repository. cd into your repo and run again.");
 }
+
 const workflowDir = path.join(root, ".github", "workflows");
 const workflowPath = path.join(workflowDir, "robin.yml");
 const archiveDir = path.join(root, ".github", "robin-workflow-archive");
 const robinReference = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*antongulin\/(?:robin|universal-code-reviewer)(?:\/\.github\/workflows\/review\.ya?ml)?@[^\s#]+/im;
 const currentRobinRef = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([A-Za-z0-9._/-]+)/im;
+
 const relative = (target) => path.relative(root, target) || ".";
 const readWorkflow = (file) => fs.readFileSync(file, "latin1");
 const writeWorkflow = (file, value) => fs.writeFileSync(file, value, "latin1");
+
 // Compare line endings without hiding trailing spaces or a missing final newline.
 const stripCR = (line) => (line.endsWith("\r") ? line.slice(0, -1) : line);
 const normalize = (value) => value.split("\n").map(stripCR).join("\n");
+
 const blankLine = /^[ \t]*$/;
 const commentLine = /^[ \t]*#/;
 const callerLine = /^ *uses:[ \t]+antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([^ \t#]+)/i;
@@ -45,18 +55,22 @@ const jobsLine = /^ *["']?jobs["']?[ \t]*:/;
 const permissionsLine = /^[ \t]*(?:"permissions"|'permissions'|permissions)[ \t]*:(.*)$/;
 const indentOf = (line) => line.match(/^ */)[0].length;
 const isReal = (line) => !blankLine.test(line) && !commentLine.test(line);
+
+// Parse lines rather than YAML so every byte we do not edit stays unchanged.
 const parseWorkflow = (source) => {
   const lines = source.split("\n");
   const text = lines.map(stripCR);
   const real = text.map(isReal);
   const indents = text.map(indentOf);
   const parents = text.map((_, index) => {
-    for (let earlier = index - 1; earlier >= 0; earlier -= 1)
+    for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
       if (real[earlier] && indents[earlier] < indents[index]) return earlier;
+    }
     return -1;
   });
   return { lines, text, real, indents, parents };
 };
+
 const currentCallers = (parsed) => {
   const callers = [];
   for (let index = 0; index < parsed.text.length; index += 1) {
@@ -71,22 +85,27 @@ const currentCallers = (parsed) => {
   }
   return callers;
 };
+
 const analyzeWorkflow = (source) => {
   const parsed = parseWorkflow(source);
   return { ...parsed, callers: currentCallers(parsed) };
 };
+
 const permissionNeeds = [
   { key: "actions", values: ["read", "write"], line: "actions: read" },
   { key: "contents", values: ["read", "write"], line: "contents: read" },
   { key: "pull-requests", values: ["write"], line: "pull-requests: write" },
 ];
+
 // This deliberately small grammar is shared by block entries and one-line maps.
 const clean = (value) => value.replace(/(^|[ \t])#.*$/, "").replace(/["']/g, "").replace(/^[ \t]+|[ \t]+$/g, "");
 const entryPattern = /^([A-Za-z-]+)[ \t]*:[ \t]+([A-Za-z-]+)$/;
+
 const parseEntry = (line) => {
   const match = clean(line).match(entryPattern);
   return match ? { key: match[1], value: match[2] } : null;
 };
+
 const assessEntries = (entries) => {
   const states = permissionNeeds.map((need) => ({ need, seen: false, low: false }));
   let unparsed = false;
@@ -102,15 +121,19 @@ const assessEntries = (entries) => {
   }
   return { states, unparsed, low: states.some((state) => state.low) };
 };
+
 const blockEnd = (parsed, index) => {
   let end = index + 1;
-  while (end < parsed.text.length && (!parsed.real[end] || parsed.indents[end] > parsed.indents[index]))
+  while (end < parsed.text.length && (!parsed.real[end] || parsed.indents[end] > parsed.indents[index])) {
     end += 1;
+  }
   return end;
 };
+
 const addInsertion = (insertions, index, lines) => {
   insertions.set(index, (insertions.get(index) || []).concat(lines));
 };
+
 const checkEntries = (entries, block, insertions, edits, warnings) => {
   const assessment = assessEntries(entries);
   // A complete grant wins even when an unrelated entry is not parseable.
@@ -119,19 +142,26 @@ const checkEntries = (entries, block, insertions, edits, warnings) => {
     const missing = assessment.states.filter((state) => !state.seen);
     const indent = " ".repeat(block.indent);
     addInsertion(insertions, block.index, missing.map((state) => indent + state.need.line));
-    for (const state of missing) edits.add(`added ${state.need.line}`);
+    for (const state of missing) {
+      edits.add(`added ${state.need.line}`);
+    }
     return;
   }
   for (const state of assessment.states) {
     if (!state.seen || state.low) warnings.add(state.need.key);
   }
 };
+
 const findPermissions = (parsed, start, end, indent) => {
-  for (let line = start; line < end; line += 1)
-    if (parsed.real[line] && parsed.indents[line] === indent && permissionsLine.test(parsed.text[line]))
+  for (let line = start; line < end; line += 1) {
+    if (parsed.real[line] && parsed.indents[line] === indent && permissionsLine.test(parsed.text[line])) {
       return line;
+    }
+  }
   return -1;
 };
+
+// Check each caller job's own block before considering the shared workflow block.
 const checkPermissions = (parsed, callers, insertions, edits, warnings) => {
   const handledJobs = new Set();
   const handledWorkflowBlocks = new Set();
@@ -152,7 +182,9 @@ const checkPermissions = (parsed, callers, insertions, edits, warnings) => {
         permissionIndent + "permissions:",
         ...permissionNeeds.map((need) => entryIndent + need.line),
       ]);
-      for (const need of permissionNeeds) edits.add(`added ${need.line}`);
+      for (const need of permissionNeeds) {
+        edits.add(`added ${need.line}`);
+      }
       continue;
     }
     if (shared) {
@@ -178,12 +210,16 @@ const checkPermissions = (parsed, callers, insertions, edits, warnings) => {
       entries = inside ? inside.split(",").map((part) => parseEntry(part)) : [];
     } else {
       // read-all, anchors, aliases and multi-line maps need manual review.
-      for (const need of permissionNeeds) warnings.add(need.key);
+      for (const need of permissionNeeds) {
+        warnings.add(need.key);
+      }
       continue;
     }
     checkEntries(entries, block, insertions, edits, warnings);
   }
 };
+
+// Apply only ref and permission edits, preserving all other lines and endings.
 const editCurrentWorkflow = (analysis, override) => {
   const replacements = new Map();
   const insertions = new Map();
@@ -193,8 +229,8 @@ const editCurrentWorkflow = (analysis, override) => {
     let changed = false;
     for (const caller of analysis.callers) {
       const match = caller.match;
-      const start = match.index + match[0].length - match[1].length;
-      const end = match.index + match[0].length;
+      const start = match[0].length - match[1].length;
+      const end = match[0].length;
       const original = analysis.lines[caller.line];
       const replacement = original.slice(0, start) + override + original.slice(end);
       if (replacement !== original) {
@@ -212,7 +248,9 @@ const editCurrentWorkflow = (analysis, override) => {
     const additions = insertions.get(index);
     if (additions) {
       const ending = line.endsWith("\r") ? "\r" : "";
-      for (const addition of additions) output.push(addition + ending);
+      for (const addition of additions) {
+        output.push(addition + ending);
+      }
     }
   }
   return {
@@ -221,6 +259,7 @@ const editCurrentWorkflow = (analysis, override) => {
     warnings: permissionNeeds.filter((need) => warnings.has(need.key)),
   };
 };
+
 // Match the shell installer's job-level with: extraction, including its re-indentation.
 const extractWithOverrides = (source) => {
   const lines = source.split("\n").map(stripCR);
@@ -271,51 +310,77 @@ const extractWithOverrides = (source) => {
   }
   return header ? output.join("\n") + "\n" : "";
 };
+
 const spliceWithOverrides = (template, overrides) => template.replace(
   /^    uses: antongulin\/robin\/[^\n]*\n/m,
   (line) => line + overrides
 );
+
 const isRobinSourceRepository = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-    return pkg.name === "robin-review" && fs.existsSync(path.join(root, "action.yml")) &&
-      fs.existsSync(path.join(root, "skills", "robin", "SKILL.md")) && fs.existsSync(path.join(root, ".github", "workflows", "self-test.yml"));
+    return (
+      pkg.name === "robin-review" &&
+      fs.existsSync(path.join(root, "action.yml")) &&
+      fs.existsSync(path.join(root, "skills", "robin", "SKILL.md")) &&
+      fs.existsSync(path.join(root, ".github", "workflows", "self-test.yml"))
+    );
   } catch {
     return false;
   }
 })();
+
 const workflowFiles = fs.existsSync(workflowDir)
-  ? fs.readdirSync(workflowDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.ya?ml$/i.test(entry.name))
-    .map((entry) => path.join(workflowDir, entry.name))
+  ? fs
+      .readdirSync(workflowDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.ya?ml$/i.test(entry.name))
+      .map((entry) => path.join(workflowDir, entry.name))
   : [];
-const robinWorkflows = workflowFiles.filter((candidate) => robinReference.test(readWorkflow(candidate)));
+
+const robinWorkflows = workflowFiles.filter((candidate) =>
+  robinReference.test(readWorkflow(candidate))
+);
+
 // Keep the whole workflow: custom identity can depend on other steps/jobs. Rebuilding
 // just its secrets block would erase that wiring. Conservative detection is intentional.
 const customIdentityWorkflows = workflowFiles.filter((candidate) => {
   const source = readWorkflow(candidate);
-  return /antongulin\/robin(?:\/\.github\/workflows\/review\.ya?ml)?@/i.test(source) &&
-    (/\b(?:ROBIN_TOKEN|github-token)["']?\s*:/.test(source) || /\bsecrets["']?\s*:\s*["']?inherit\b/.test(source) ||
-      /uses:\s*actions\/create-github-app-token@/.test(source));
+  return /antongulin\/robin(?:\/\.github\/workflows\/review\.ya?ml)?@/i.test(source)
+    && (/\b(?:ROBIN_TOKEN|github-token)["']?\s*:/.test(source)
+      || /\bsecrets["']?\s*:\s*["']?inherit\b/.test(source)
+      || /uses:\s*actions\/create-github-app-token@/.test(source));
 });
+
 const analyses = new Map();
+
 const analysisFor = (file) => {
   if (!analyses.has(file)) analyses.set(file, analyzeWorkflow(readWorkflow(file)));
   return analyses.get(file);
 };
+
 const callerFiles = robinWorkflows.filter((candidate) => analysisFor(candidate).callers.length > 0);
 const keptSource = fs.existsSync(workflowPath)
-  ? (analysisFor(workflowPath).callers.length > 0 ? workflowPath : "")
-  : callerFiles.length === 1 ? callerFiles[0] : "";
+    ? analysisFor(workflowPath).callers.length > 0
+      ? workflowPath
+      : ""
+    : callerFiles.length === 1
+      ? callerFiles[0]
+      : "";
+
 let selectedRef = ref;
 if (!process.env.ROBIN_REF) {
   if (!keptSource && !fs.existsSync(workflowPath) && robinWorkflows.length > 1) {
     warn(`Multiple Robin workflows found; using default ref (${ref}).`);
   }
-  const canonicalSource = fs.existsSync(workflowPath) ? readWorkflow(workflowPath) : robinWorkflows.length === 1 ? readWorkflow(robinWorkflows[0]) : "";
+  const canonicalSource = fs.existsSync(workflowPath)
+    ? readWorkflow(workflowPath)
+    : robinWorkflows.length === 1
+      ? readWorkflow(robinWorkflows[0])
+      : "";
   const match = canonicalSource.match(currentRobinRef);
   if (match && match[1] !== "v0") selectedRef = match[1];
 }
+
 let workflow = `# Generated by robin-review. Re-run \`npx robin-review\` to check for updates.
 name: Robin
 
@@ -338,7 +403,9 @@ jobs:
       LLM_BASE_URL: \${{ secrets.LLM_BASE_URL }}
       LLM_MODEL: \${{ secrets.LLM_MODEL }}
 `;
+
 let archivedWorkflowCount = 0;
+
 const archiveDestination = (source, original) => {
   fs.mkdirSync(archiveDir, { recursive: true });
   const base = path.basename(source);
@@ -350,6 +417,7 @@ const archiveDestination = (source, original) => {
   }
   return destination;
 };
+
 const archiveWorkflow = (source) => {
   const original = readWorkflow(source);
   const destination = archiveDestination(source, original);
@@ -362,6 +430,7 @@ const archiveWorkflow = (source) => {
   }
   archivedWorkflowCount += 1;
 };
+
 const copyWorkflowToArchive = (source) => {
   const original = readWorkflow(source);
   const destination = archiveDestination(source, original);
@@ -370,11 +439,13 @@ const copyWorkflowToArchive = (source) => {
   archivedWorkflowCount += 1;
   return { destination, copied: true };
 };
+
 const emitPermissionWarning = (warnings) => {
   if (warnings.length === 0) return;
   warn(`Robin needs more permissions than ${relative(workflowPath)} gives it. Set these yourself under permissions: ${
     warnings.map((need) => need.line).join(", ")}.`);
 };
+
 let workflowChanged = false;
 if (isRobinSourceRepository) {
   warn("Robin source repository detected — leaving its self-test workflows untouched.");
@@ -383,21 +454,26 @@ if (isRobinSourceRepository) {
   }
 } else if (customIdentityWorkflows.length > 0) {
   warn("Preserved custom identity workflows; no workflow files were changed or archived.");
-  for (const file of customIdentityWorkflows) info(relative(file));
+  for (const file of customIdentityWorkflows) {
+    info(relative(file));
+  }
   warn("Update workflow refs/settings manually, including any requested ROBIN_REF override.");
 } else {
   if (fs.existsSync(workflowPath) && !robinReference.test(readWorkflow(workflowPath))) {
     die(`${relative(workflowPath)} exists but is not a Robin workflow. Move or rename it, then run again.`);
   }
+
   if (keptSource) {
     const inPlace = keptSource === workflowPath;
     const source = readWorkflow(keptSource);
     const edited = editCurrentWorkflow(analysisFor(keptSource), refOverride);
+
     for (const candidate of robinWorkflows) {
       if (inPlace && candidate === workflowPath) continue;
       archiveWorkflow(candidate);
       workflowChanged = true;
     }
+
     if (!inPlace || edited.text !== source) {
       if (inPlace) {
         const copy = copyWorkflowToArchive(workflowPath);
@@ -408,6 +484,7 @@ if (isRobinSourceRepository) {
       writeWorkflow(workflowPath, edited.text);
       workflowChanged = true;
     }
+
     if (!inPlace) {
       const editText = edited.edits.length > 0 ? ` (${edited.edits.join(", ")})` : "";
       info(`Created ${relative(workflowPath)} from ${relative(keptSource)}${editText}; its settings were kept.`);
@@ -422,7 +499,10 @@ if (isRobinSourceRepository) {
   } else {
     // The canonical path wins for migration; otherwise only one Robin source is unambiguous.
     const migrationSource = fs.existsSync(workflowPath) && robinReference.test(readWorkflow(workflowPath))
-      ? workflowPath : robinWorkflows.length === 1 ? robinWorkflows[0] : "";
+      ? workflowPath
+      : robinWorkflows.length === 1
+        ? robinWorkflows[0]
+        : "";
     if (migrationSource) {
       const overrides = extractWithOverrides(readWorkflow(migrationSource));
       if (overrides) {
@@ -434,11 +514,13 @@ if (isRobinSourceRepository) {
     }
     const canonicalIsCurrent = fs.existsSync(workflowPath) &&
       normalize(readWorkflow(workflowPath)) === normalize(workflow);
+
     for (const candidate of robinWorkflows) {
       if (candidate === workflowPath && canonicalIsCurrent) continue;
       archiveWorkflow(candidate);
       workflowChanged = true;
     }
+
     if (canonicalIsCurrent) {
       info(`${relative(workflowPath)} is already current.`);
     } else {
@@ -449,16 +531,22 @@ if (isRobinSourceRepository) {
     }
   }
 }
+
 if (process.env.ROBIN_SKILL !== "0") {
   info("Installing the Robin chat skill for coding agents…");
   try {
-    cp.execSync('npx -y skills add https://github.com/antongulin/robin --skill robin --agent "*" --global --yes',
-      { stdio: "ignore", timeout: 180000 });
+    cp.execSync(
+      'npx -y skills add https://github.com/antongulin/robin --skill robin --agent "*" --global --yes',
+      { stdio: "ignore", timeout: 180000 }
+    );
     info("Robin chat skill installed (all agents). It activates automatically for PR work.");
   } catch {
-    warn("Couldn't auto-install the skill. Run: npx -y skills add https://github.com/antongulin/robin --skill robin --agent \"*\" --global --yes");
+    warn(
+      "Couldn't auto-install the skill. Run: npx -y skills add https://github.com/antongulin/robin --skill robin --agent \"*\" --global --yes"
+    );
   }
 }
+
 info("Next steps:");
 if (isRobinSourceRepository) {
   console.log(`
