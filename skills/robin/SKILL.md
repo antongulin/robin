@@ -8,9 +8,11 @@ metadata:
 # Robin PR Completion Protocol
 
 Robin is an AI reviewer that runs as a GitHub Action. Use this skill as the owner-side
-protocol for completing a PR; do not blindly obey Robin. Robin may see only the diff and
-may use a weak rotating model, while the working agent has repository and conversation
-context. Fix verified bugs and reject noise with a factual reply.
+protocol for completing a PR; do not blindly obey Robin. Robin may read only part of the
+repository (the diff, plus whatever files its model chose to read; only the diff with
+`agent-mode: off` or after a diff-only fallback) and may use a weak rotating model, while
+the working agent has full repository and conversation context. Fix verified bugs and
+reject noise with a factual reply.
 
 ## Non-negotiable behavior
 
