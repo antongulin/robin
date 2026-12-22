@@ -864,8 +864,8 @@ jobs:
 
 Accepted range is 0–2. Out-of-range or non-numeric values log a warning and fall back to
 `0.1`. Raising temperature makes findings less repeatable, so change it only when the
-provider requires it. Re-running the installer keeps this and every other setting in your
-workflow.
+provider requires it. Re-running the installer keeps this and every other setting in a
+current `robin.yml`. See [Rerunning an installer](#rerunning-an-installer) for other cases.
 
 ### Reasoning effort (provider-dependent)
 
@@ -1074,9 +1074,10 @@ comments and line endings. The installer edits only two things in it:
 - **Permissions:** Robin needs `actions: read`, `contents: read` and
   `pull-requests: write`. A missing line is added to the job's own `permissions:` block, or
   to the workflow's block when the job has none. Without any block, Robin's job gets one.
-  `write-all` stays. For `read-all`, a one-line `{ ... }` map that lacks something, or a
-  value that is too low, the installer leaves the permissions as they are and prints the
-  lines you need to set.
+  A line added to the workflow's block also applies to other jobs that have no block of
+  their own. `write-all` stays. The installer does not edit `read-all`, an empty block, a
+  one-line `{ ... }` map that lacks something, or a value that is too low. It prints the
+  lines you need to set instead.
 
 Before an edit, the previous version is copied to `.github/robin-workflow-archive/`.
 
@@ -1085,6 +1086,7 @@ Before an edit, the previous version is copied to `.github/robin-workflow-archiv
 | `robin.yml` calls Robin | It is kept. Other Robin workflows are archived |
 | No `robin.yml`, one file under another name calls Robin | Its content becomes `robin.yml`, with the same two edits. The original and any legacy Robin workflows are archived |
 | No `robin.yml`, two or more files call Robin | All are archived and the starter workflow is written |
+| `robin.yml` uses `@v0` or the action directly, and another file calls Robin | Both are archived and the starter workflow is written. A job-level `with:` block of a `review.yml@v0` caller in `robin.yml` is carried over. Copy other settings back from the archive |
 | Only Universal Code Reviewer, `@v0` or direct action workflows | They are archived and the starter workflow is written. A job-level `with:` block of a single `review.yml@v0` caller is carried over |
 | `robin.yml` is not a Robin workflow | The installer stops and changes nothing |
 
