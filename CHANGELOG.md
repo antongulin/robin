@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.13.7](https://github.com/antongulin/robin/compare/v2.13.6...v2.13.7) (2026-12-22)
+
+
+### Documentation
+
+* **installer:** describe the edge cases of a second run ([#157](https://github.com/antongulin/robin/issues/157)) ([84b427c](https://github.com/antongulin/robin/commit/84b427c96d53ea607d0d1b0af9eee18ad33855ef))
+* **readme:** cover existing setups in the setup prompt ([#162](https://github.com/antongulin/robin/issues/162)) ([758b406](https://github.com/antongulin/robin/commit/758b4061380d91c62816fd844b82e9ab9d83c3af))
+* **readme:** give newcomers one path to a first review ([#155](https://github.com/antongulin/robin/issues/155)) ([e48a024](https://github.com/antongulin/robin/commit/e48a024eb0a6339625fcb9da751b94120b4ac860)), closes [#147](https://github.com/antongulin/robin/issues/147)
+* **readme:** make the setup prompt lead to a first review ([#159](https://github.com/antongulin/robin/issues/159)) ([8746950](https://github.com/antongulin/robin/commit/8746950e98226cf2391abbb958aceb252615f68b)), closes [#148](https://github.com/antongulin/robin/issues/148)
+
 ## [2.13.6](https://github.com/antongulin/robin/compare/v2.13.5...v2.13.6) (2026-12-22)
 
 
