@@ -31,6 +31,7 @@ cd "$(git rev-parse --show-toplevel)"
 
 case "$REF" in
   *[!A-Za-z0-9._/-]*|'') die "Invalid ROBIN_REF: $REF" ;;
+  v0) die "ROBIN_REF=v0 is obsolete. Use main or v2." ;;
 esac
 
 is_robin_workflow() {

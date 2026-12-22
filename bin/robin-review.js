@@ -23,6 +23,7 @@ const die = (msg) => {
 const refOverride = process.env.ROBIN_REF || "";
 const ref = refOverride || "main";
 if (!/^[A-Za-z0-9._/-]{1,100}$/.test(ref)) die("Invalid ROBIN_REF: " + JSON.stringify(ref));
+if (ref === "v0") die("ROBIN_REF=v0 is obsolete. Use main or v2.");
 
 let root;
 try {
