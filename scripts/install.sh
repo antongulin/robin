@@ -600,6 +600,11 @@ else
   archive_skip=""
   if [ "$KEEP_SOURCE" = "$WORKFLOW_PATH" ] || [ "$canonical_current" -eq 1 ]; then
     archive_skip="$WORKFLOW_PATH"
+    # A disk that ignores case can list robin.yml as Robin.yml. Skip it by that name, so the
+    # canonical workflow is not archived as if it were another file.
+    if [ -z "$(find "$WORKFLOW_DIR" -maxdepth 1 -name 'robin.yml' -print)" ]; then
+      archive_skip="$(LC_ALL=C find "$WORKFLOW_DIR" -maxdepth 1 -iname 'robin.yml' -print)"
+    fi
   fi
 
   if [ -d "$WORKFLOW_DIR" ]; then

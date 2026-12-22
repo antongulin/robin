@@ -340,6 +340,16 @@ const workflowFiles = fs.existsSync(workflowDir)
       .map((entry) => path.join(workflowDir, entry.name))
   : [];
 
+// A disk that ignores case can list robin.yml as Robin.yml. Compare listed files with that
+// name, so the canonical workflow is not archived as if it were another file.
+const listedWorkflowPath = (() => {
+  if (!fs.existsSync(workflowPath)) return workflowPath;
+  const names = fs.readdirSync(workflowDir);
+  if (names.includes("robin.yml")) return workflowPath;
+  const listed = names.find((name) => name.toLowerCase() === "robin.yml");
+  return listed ? path.join(workflowDir, listed) : workflowPath;
+})();
+
 const robinWorkflows = workflowFiles.filter((candidate) =>
   robinReference.test(readWorkflow(candidate))
 );
@@ -472,7 +482,7 @@ if (isRobinSourceRepository) {
     const edited = editCurrentWorkflow(analysisFor(keptSource), refOverride);
 
     for (const candidate of robinWorkflows) {
-      if (inPlace && candidate === workflowPath) continue;
+      if (inPlace && candidate === listedWorkflowPath) continue;
       archiveWorkflow(candidate);
       workflowChanged = true;
     }
@@ -519,7 +529,7 @@ if (isRobinSourceRepository) {
       normalize(readWorkflow(workflowPath)) === normalize(workflow);
 
     for (const candidate of robinWorkflows) {
-      if (candidate === workflowPath && canonicalIsCurrent) continue;
+      if (candidate === listedWorkflowPath && canonicalIsCurrent) continue;
       archiveWorkflow(candidate);
       workflowChanged = true;
     }

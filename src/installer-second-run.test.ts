@@ -146,6 +146,15 @@ const T6B_FIXTURE = lines([
   "",
 ]);
 const T6B_EXPECTED = rep(T6B_FIXTURE, "    review:\n", "    review:\n        permissions:\n            actions: read\n            contents: read\n            pull-requests: write\n");
+// T18: a job after Robin's job has its own incomplete block; only Robin's job is edited.
+const T18_FIXTURE = T6A_FIXTURE + lines([
+  "  deploy:",
+  "    runs-on: ubuntu-latest",
+  "    permissions:", "      contents: read",
+  "    steps:", "      - run: echo deploy",
+  "",
+]);
+const T18_EXPECTED = rep(T18_FIXTURE, "  review:\n", "  review:\n" + JOB_PERMS);
 // T7/T16: permissions shapes that must be left unchanged.
 const T7A_FIXTURE = rep(CUSTOM, PERMS_COMPLETE, "permissions: write-all");
 const T7B_FIXTURE = rep(CUSTOM, PERMS_COMPLETE, "permissions: read-all");
@@ -202,7 +211,19 @@ interface Case {
   outputContains?: string[];
   outputNotContains?: string[];
   exitCode?: number;
+  needsDiskThatIgnoresCase?: boolean;
 }
+
+// macOS and Windows treat robin.yml and Robin.yml as one file by default, Linux does not.
+const diskIgnoresCase = (() => {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), "robin-case-"));
+  try {
+    fs.writeFileSync(path.join(probe, "Robin.yml"), "");
+    return fs.existsSync(path.join(probe, "robin.yml"));
+  } finally {
+    fs.rmSync(probe, { recursive: true, force: true });
+  }
+})();
 
 const cases: Case[] = [
   { name: "T1 keeps a fully customized robin.yml byte-identical",
@@ -413,6 +434,27 @@ const cases: Case[] = [
     expectFiles: { "robin.yml": T16B_FIXTURE },
     expectArchive: {},
     outputContains: ["Set these yourself under permissions: actions: read, pull-requests: write."] },
+  { name: "T17a keeps a complete Robin.yml (needs a disk that ignores case)",
+    needsDiskThatIgnoresCase: true,
+    files: { "Robin.yml": CUSTOM },
+    expectFiles: { "Robin.yml": CUSTOM },
+    expectArchive: {},
+    outputContains: ["settings were kept"] },
+  { name: "T17b edits Robin.yml in place (needs a disk that ignores case)",
+    needsDiskThatIgnoresCase: true,
+    files: { "Robin.yml": T4A_FIXTURE },
+    expectFiles: { "Robin.yml": T4A_EXPECTED },
+    expectArchive: { "robin.yml.disabled": T4A_FIXTURE } },
+  { name: "T17c keeps the unmodified starter as Robin.yml (needs a disk that ignores case)",
+    needsDiskThatIgnoresCase: true,
+    files: { "Robin.yml": STARTER },
+    expectFiles: { "Robin.yml": STARTER },
+    expectArchive: {},
+    outputContains: ["settings were kept"] },
+  { name: "T18 leaves a later job's own incomplete permissions block alone",
+    files: { "robin.yml": T18_FIXTURE },
+    expectFiles: { "robin.yml": T18_EXPECTED },
+    expectArchive: { "robin.yml.disabled": T18_FIXTURE } },
 ];
 
 describe.each(installers)("%s installer second run", (_name, command, script) => {
@@ -453,7 +495,8 @@ describe.each(installers)("%s installer second run", (_name, command, script) =>
   });
 
   for (const testCase of cases) {
-    it(testCase.name, () => {
+    const runCase = testCase.needsDiskThatIgnoresCase && !diskIgnoresCase ? it.skip : it;
+    runCase(testCase.name, () => {
       writeSet(workflowsDir(), testCase.files);
       if (testCase.archive) writeSet(archiveDir(), testCase.archive);
 
