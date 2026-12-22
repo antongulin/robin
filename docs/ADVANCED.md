@@ -1052,7 +1052,9 @@ to return to the default identity.
 A PAT posts as its owner. GitHub disallows approving or requesting changes on your
 own PR. Robin also only dismisses stale blocking reviews from bot accounts, so a
 PAT-authored blocking review may need manual dismissal after a clean rerun. Prefer
-a GitHub App for automated reviews; use `request-changes: false` for PAT advisor mode.
+a GitHub App for automated reviews. For PAT advisor mode in the standard workflow, keep
+`request-changes` unset or `false` under `with:`; on a direct action step, set the input to
+`"false"` or set `request-changes: false` in `.github/robin.yml`.
 Changing identity does not change the LLM provider, review triggers, or command permissions.
 
 ### Rerunning an installer
