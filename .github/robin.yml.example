@@ -11,7 +11,8 @@ max-diff-size: 25000
 agent-max-diff-size: 25000
 max-comments: 10
 json-response-mode: true
-# request-changes: true   # default; set false for advisor mode (never block the PR, even on high findings)
+# request-changes: true   # direct action steps only: default true; false is advisor mode (never block the PR, even on high findings)
+# The standard workflow ignores request-changes here and posts comments; set request-changes: true under its with: block to block on high findings.
 # bot-review-policy: all   # default; none skips GitHub Bot authors; allowlist permits listed bots plus humans
 # bot-allowlist: []   # default empty list; with allowlist policy, excludes all bots
 # Example allowlist (uncomment with bot-review-policy: allowlist):

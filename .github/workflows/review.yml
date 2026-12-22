@@ -9,11 +9,12 @@ on:
         type: boolean
         default: false
       request-changes:
-        description: "Whether a high severity finding submits a blocking REQUEST_CHANGES review. true posts REQUEST_CHANGES; false always posts COMMENT (advisor mode). Omit to use the repo config, which defaults to true."
+        description: "Whether a high severity finding submits a blocking REQUEST_CHANGES review. true posts REQUEST_CHANGES; false always posts COMMENT (advisor mode). Omitted means false; .github/robin.yml cannot change it here."
         required: false
         type: boolean
-        # No default: omitted must stay unset so .github/robin.yml can still win.
-        # A boolean default of true would override repo-config advisor mode.
+        # GitHub sets an omitted boolean to false, so callers get COMMENT unless they pass true,
+        # and the request-changes key in .github/robin.yml has no effect. Callers rely on this:
+        # a default of true would start blocking their pull requests.
       max-diff-size:
         description: "Maximum diff characters for a single-shot review or /summary, counted after path filters. When the filtered diff is larger, that path fails before its model request and the failed status reports the observed size, this limit, and how to fix it; Robin never sends a truncated diff. Empty defers to base-branch config, then 500000. The full request also faces an estimated token budget when estimated-request-token-budget is a positive number."
         required: false
