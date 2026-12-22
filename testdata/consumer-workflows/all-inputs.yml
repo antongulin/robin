@@ -21,7 +21,7 @@ jobs:
     with:
       fail-on-high: false
       # Boolean workflow_call input — bare false matches real consumer YAML
-      # (e.g. request-changes: false). Omit to defer to .github/robin.yml.
+      # (e.g. request-changes: false). GitHub sets an omitted boolean to false.
       request-changes: false
       max-diff-size: "25000"
       max-comments: "10"

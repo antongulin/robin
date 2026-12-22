@@ -32,7 +32,8 @@ const WORKFLOW_ONLY_INPUTS = new Set(["runner"]);
 /**
  * Defer-to-config knobs must not force a boolean default of true/false on the
  * reusable workflow — that would override `.github/robin.yml`.
- * - request-changes: boolean, no default (omit → empty → repo config)
+ * - request-changes: boolean, no default. GitHub turns an omitted value into false, so
+ *   the standard workflow posts comments; a default of true would start blocking PRs.
  * - use-json-response-mode: string, default ""
  */
 const DEFER_BOOLEAN_NO_DEFAULT = ["request-changes"] as const;

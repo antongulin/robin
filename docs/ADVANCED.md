@@ -11,7 +11,7 @@ max-diff-size: 25000
 agent-max-diff-size: 25000
 max-comments: 10
 json-response-mode: true
-request-changes: true
+# request-changes: false   # direct action steps only; the standard workflow ignores this key, see below
 # bot-review-policy: none   # optional: skip automatic reviews of GitHub Bot authors; default all
 # bot-allowlist: []   # use a sequence of logins with bot-review-policy: allowlist
 # reasoning-effort: high   # unset: no reasoning control is sent (provider default). Set low/medium/high/… to send it, or "off" to be explicit
@@ -26,7 +26,7 @@ skip-paths:
 | `max-diff-size` | Blank input inherits base config, then `500000`. Counted after `skip-paths` and built-in exclusions; a larger filtered diff fails before the corresponding single-shot review or summary request instead of being truncated. This also applies to a single-shot fallback or structured retry after an agent request |
 | `max-comments` | Used when the workflow still passes the action default (`15`) |
 | `json-response-mode` | Used when `use-json-response-mode` is empty (action default defers to this file) |
-| `request-changes` | Used when `request-changes` input is empty. `true` (default) blocks on high findings; `false` posts advisor-only comments |
+| `request-changes` | Direct action steps only, when the `request-changes` input is empty: `true` (default) submits a "Request changes" review on high findings; `false` posts comments only. The standard reusable workflow ignores this key: set `request-changes` under `with:` there |
 | `reasoning-effort` | Used when the `reasoning-effort` action/workflow input is empty. Provider-dependent reasoning value; when both are unset no reasoning control is sent and the provider/model decides, `off` also sends no reasoning configuration |
 | `agent-mode` | Used when the `agent-mode` input is empty. When both are unset, `auto` runs the [multi-turn agent review](#agent-mode-multi-turn-review-with-repository-context). Explicit `off` uses a single-shot diff review without a snapshot or tools |
 | `agent-max-turns` | Used when the `agent-max-turns` input is empty. Tool-calling turns before the final review is requested (default `40`, max `100`) |
@@ -42,12 +42,16 @@ The config file uses a small YAML subset (line-based keys only), not full YAML n
 
 Read configuration from the PR base branch: changing it only in the PR does not
 change that PR's settings. For `bot-review-policy`, `bot-allowlist`,
-`reasoning-effort`, `request-changes`, `use-json-response-mode`, the three `agent-*`
+`reasoning-effort`, `use-json-response-mode`, the three `agent-*`
 inputs, `max-diff-size` and `estimated-request-token-budget`, a nonblank input
 overrides the corresponding config key. Empty
-or omitted input defers to config, then to the documented default. Omit the boolean
-`request-changes` input on reusable-workflow callers to defer; direct action callers
-can use an empty string. `use-json-response-mode` maps to config `json-response-mode`.
+or omitted input defers to config, then to the documented default.
+`use-json-response-mode` maps to config `json-response-mode`.
+
+`request-changes` defers to config only on a direct action step. The reusable workflow
+declares it as a boolean, and GitHub sets an omitted boolean to `false`. That value
+overrides the config key, so the standard workflow posts high findings as comments
+unless the caller sets `request-changes: true` under `with:`.
 
 `max-diff-size` no longer uses the old numeric-default sentinel: an explicit
 `50000` wins over config, including values forwarded by older reusable workflows.
@@ -305,7 +309,7 @@ Available on the [direct action](../action.yml) and the [reusable workflow](../.
 | `llm-base-url` / `LLM_BASE_URL` | — | OpenAI-compatible base URL (required) |
 | `model` / `LLM_MODEL` | — | Model name (required) |
 | `fail-on-high` | `false` | Fail the check if high-severity issues are found |
-| `request-changes` | omit → `true` (defer to repo config) | `true` submits a blocking REQUEST_CHANGES review on high findings; `false` posts a non-blocking COMMENT (advisor mode). Reusable workflow input is a boolean with no default — omit it to let `.github/robin.yml` win |
+| `request-changes` | Standard workflow: `false`. Direct action step: empty (repo config, then `true`) | `true` submits a blocking REQUEST_CHANGES review on high findings; `false` posts a non-blocking COMMENT (advisor mode). In the standard workflow, set it under `with:`; `.github/robin.yml` cannot change it there |
 | `max-diff-size` | empty (base config, then `500000`) | Max diff characters for a single-shot review or `/summary`, after path filters. A larger filtered diff fails before the model request with its observed size and this limit |
 | `estimated-request-token-budget` | empty (base config, then `off`) | Estimated input + sent output cap + safety per request when numeric; `off` (default) disables this guard and its derived output cap. See [request budgets](#estimated-request-budget) |
 | `max-output-tokens` | empty | Positive safe integer; unset with enabled budget sends a scaled cap up to `32000`; unset with guard off uses provider/model default |
@@ -679,23 +683,28 @@ establish a provider speedup.
 
 ### Advisor mode (never block the PR)
 
-Useful when Robin is an assistant and humans own merge decisions. Prefer `.github/robin.yml` for repo-wide defaults; use the workflow input to override per workflow:
-
-```yaml
-# .github/robin.yml
-request-changes: false
-```
+Useful when Robin is an assistant and humans own merge decisions. The standard workflow
+already works this way: it posts every review as a comment. Set the input to state it
+explicitly, or set it to `true` to submit high findings as a "Request changes" review:
 
 ```yaml
 jobs:
   review:
     uses: antongulin/robin/.github/workflows/review.yml@main
     with:
-      request-changes: false   # boolean; omit this line to defer to .github/robin.yml
+      request-changes: false   # boolean; false is also the result when this line is omitted
     secrets:
       LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
       LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
       LLM_MODEL: ${{ secrets.LLM_MODEL }}
+```
+
+A direct action step requests changes by default. For advisor mode there, set the input to
+`"false"`, or leave it empty and set the repo config:
+
+```yaml
+# .github/robin.yml (direct action steps only)
+request-changes: false
 ```
 
 ### Review every push (opt-in)

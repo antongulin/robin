@@ -374,7 +374,7 @@ Review scope, results, and instructions:
 | `max-comments` | `15` inline comments; extra findings stay in the review body | Workflow input or repo config; config wins when input equals `15` |
 | `skip-paths` | No extra exclusions; built-in generated-file exclusions still apply | Repo config only |
 | `fail-on-high` | `false`; optionally fail the check on high findings | Workflow input |
-| `request-changes` | `true`; high findings block the PR. `false` enables advisor mode | Workflow input or repo config |
+| `request-changes` | Standard workflow: `false`, so high findings are posted as comments; `true` submits a "Request changes" review. Direct action step: `true` | Standard workflow: `with:` only. Direct action step: input or repo config |
 | `review-instructions` | Empty; append instructions for code reviews | Workflow input |
 | `review-instructions-file` | `.github/code-reviewer.md`, read from the base branch | Workflow input |
 | `config-file` | `.github/robin.yml`, read from the base branch | Workflow input |
@@ -394,9 +394,10 @@ Model requests and repository context:
 | `agent-max-turns` | `40`, capped at `100` | Workflow input or repo config |
 | `agent-max-diff-size` | `500000` characters up front in agent mode; a larger filtered diff fails before the agent request and the single-shot fallback uses `max-diff-size` | Workflow input or repo config |
 
-Blank inputs for `request-changes`, `reasoning-effort`, `use-json-response-mode`,
-`max-diff-size`, `estimated-request-token-budget` and the three `agent-*` settings defer to repo config, then to these defaults. Omit the
-boolean `request-changes` input on reusable-workflow callers to defer to repo config.
+Blank inputs for `reasoning-effort`, `use-json-response-mode`,
+`max-diff-size`, `estimated-request-token-budget` and the three `agent-*` settings defer to repo config, then to these defaults.
+`request-changes` does the same on a direct action step only. In the standard workflow GitHub
+sets an omitted `request-changes` to `false`, so `.github/robin.yml` cannot change it; set it under `with:`.
 The required model and endpoint remain `LLM_MODEL` and `LLM_BASE_URL` secrets
 (direct action inputs `model` and `llm-base-url`).
 
