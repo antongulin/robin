@@ -29,6 +29,10 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
 
 cd "$(git rev-parse --show-toplevel)"
 
+case "$REF" in
+  *[!A-Za-z0-9._/-]*|'') die "Invalid ROBIN_REF: $REF" ;;
+esac
+
 is_robin_workflow() {
   grep -Eiq '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*antongulin/(robin|universal-code-reviewer)(/\.github/workflows/review\.ya?ml)?@[^[:space:]#]+' "$1"
 }
@@ -48,10 +52,9 @@ files_equal() {
 # The analyzer writes edited bytes and a small metadata file; selection stays in shell.
 analyze_workflow() {
   local source_path="$1" output_path="$2" meta_path="$3"
-  local final_newline=0 last_byte
-  if [ -s "$source_path" ]; then
-    last_byte="$(tail -c 1 "$source_path" | od -An -t x1 | tr -d ' \n')"
-    if [ "$last_byte" = "0a" ]; then final_newline=1; fi
+  local final_newline=0
+  if [ -s "$source_path" ] && [ -z "$(tail -c 1 "$source_path")" ]; then
+    final_newline=1
   fi
   LC_ALL=C awk -v out="$output_path" -v meta="$meta_path" \
     -v ref="$REF" -v edit_ref="$REF_EXPLICIT" -v final_newline="$final_newline" \
@@ -120,14 +123,19 @@ BEGIN {
   CR = sprintf("%c", 13)
   use_prefix_re = "^ *uses:[ \t]+antongulin/robin/\\.github/workflows/review\\.ya?ml@"
   use_re = use_prefix_re "[^ \t#]+"
+  perm_count = 3
+  perm_key[1] = "actions"
+  perm_line[1] = "actions: read"
+  perm_key[2] = "contents"
+  perm_line[2] = "contents: read"
+  perm_key[3] = "pull-requests"
+  perm_line[3] = "pull-requests: write"
   current_lines = 0
   ref_changed = 0
-  edit_actions = 0
-  edit_contents = 0
-  edit_pull = 0
-  warn_actions = 0
-  warn_contents = 0
-  warn_pull = 0
+  for (i = 1; i <= perm_count; i++) {
+    edited[perm_key[i]] = 0
+    warned[perm_key[i]] = 0
+  }
 }
 {
   raw[NR] = $0
@@ -141,7 +149,6 @@ END {
     indent[i] = 0
     while (substr(line[i], indent[i] + 1, 1) == " ") indent[i]++
     real[i] = (line[i] !~ /^[ \t]*$/ && line[i] !~ /^[ \t]*#/)
-    ending[i] = (i < n || final_newline) ? "\n" : ""
   }
   for (i = 1; i <= n; i++) {
     parent[i] = 0
@@ -215,34 +222,28 @@ END {
 
   edits = ""
   if (ref_changed) edits = "ref: " ref
-  if (edit_actions) add_edit("added actions: read")
-  if (edit_contents) add_edit("added contents: read")
-  if (edit_pull) add_edit("added pull-requests: write")
   warning = ""
-  if (warn_actions) warning = "actions: read"
-  if (warn_contents) add_warning("contents: read")
-  if (warn_pull) add_warning("pull-requests: write")
+  for (i = 1; i <= perm_count; i++) {
+    key = perm_key[i]
+    if (edited[key]) add_edit("added " perm_line[i])
+    if (warned[key]) add_warning(perm_line[i])
+  }
   print "current=" current_lines > meta
   print "edits=" edits > meta
   print "warning=" warning > meta
   close(meta)
 
-  # Re-emit records with their original CR and final-newline state. Inserted records
-  # inherit their predecessor's CR convention; only a required separator is added.
-  out_count = 0
+  # Insertions follow a newline-terminated line and inherit its CR convention.
   for (i = 1; i <= n; i++) {
-    add_output(raw[i], (ending[i] == "" ? inferred_cr(i) : 0))
-    for (k = 1; k <= insert_count[i]; k++)
-      add_output(insert_text[i, k], follow_cr(i))
-  }
-  for (i = 1; i <= out_count; i++) {
-    printf "%s", output_text[i] > out
-    if (i < out_count || final_newline) {
-      if (output_cr[i] && !has_cr(output_text[i])) printf "%s", CR > out
+    printf "%s", raw[i] > out
+    if (i < n || final_newline) printf "\n" > out
+    for (k = 1; k <= insert_count[i]; k++) {
+      printf "%s", insert_text[i, k] > out
+      if (has_cr(raw[i])) printf "%s", CR > out
       printf "\n" > out
     }
   }
-  if (out_count) close(out)
+  if (n) close(out)
 }
 
 function pad(count,    s) {
@@ -261,22 +262,6 @@ function is_permissions(i, expected,    s) {
   s = substr(line[i], expected + 1)
   return s ~ /^["']?permissions["']?[ \t]*:/
 }
-function inferred_cr(i,    j) {
-  for (j = i - 1; j >= 1; j--)
-    if (ending[j] != "") return has_cr(raw[j]) ? 1 : 0
-  for (j = i + 1; j <= n; j++)
-    if (ending[j] != "") return has_cr(raw[j]) ? 1 : 0
-  return 0
-}
-function follow_cr(i) {
-  if (ending[i] != "") return has_cr(raw[i]) ? 1 : 0
-  return inferred_cr(i)
-}
-function add_output(text, cr) {
-  out_count++
-  output_text[out_count] = text
-  output_cr[out_count] = cr
-}
 function add_insert(i, text) {
   insert_count[i]++
   insert_text[i, insert_count[i]] = text
@@ -289,17 +274,15 @@ function add_warning(text) {
   if (warning != "") warning = warning ", "
   warning = warning text
 }
-function insert_job_permissions(job, use,    use_indent, job_indent, entry_indent) {
+function insert_job_permissions(job, use,    use_indent, entry_indent, i, key) {
   use_indent = indent[use]
-  job_indent = indent[job]
-  entry_indent = use_indent + (use_indent - job_indent)
+  entry_indent = use_indent + (use_indent - indent[job])
   add_insert(job, pad(use_indent) "permissions:")
-  add_insert(job, pad(entry_indent) "actions: read")
-  add_insert(job, pad(entry_indent) "contents: read")
-  add_insert(job, pad(entry_indent) "pull-requests: write")
-  edit_actions = 1
-  edit_contents = 1
-  edit_pull = 1
+  for (i = 1; i <= perm_count; i++) {
+    key = perm_key[i]
+    add_insert(job, pad(entry_indent) perm_line[i])
+    edited[key] = 1
+  }
 }
 
 # Clean only for comparison; the original bytes are never normalized.
@@ -320,41 +303,33 @@ function parse_entry(s,    cleaned, colon) {
   pv = trim(substr(cleaned, colon + 1))
   return 1
 }
-function reset_states() {
-  seen["actions"] = 0
-  seen["contents"] = 0
-  seen["pull-requests"] = 0
-  low["actions"] = 0
-  low["contents"] = 0
-  low["pull-requests"] = 0
-}
-function note_target(key, val) {
-  if (key != "actions" && key != "contents" && key != "pull-requests") return
-  seen[key] = 1
-  if (key == "pull-requests") {
-    if (val != "write") low[key] = 1
-  } else if (val != "read" && val != "write") {
-    low[key] = 1
+function note_target(key, val,    i) {
+  for (i = 1; i <= perm_count; i++) {
+    if (key != perm_key[i]) continue
+    seen[key] = 1
+    if (key == "pull-requests") {
+      if (val != "write") low[key] = 1
+    } else if (val != "read" && val != "write") {
+      low[key] = 1
+    }
+    return
   }
 }
 function granted(key) { return seen[key] && !low[key] }
-function all_granted() {
-  return granted("actions") && granted("contents") && granted("pull-requests")
+function all_granted(    i) {
+  for (i = 1; i <= perm_count; i++)
+    if (!granted(perm_key[i])) return 0
+  return 1
 }
-function warn_states() {
-  if (!granted("actions")) warn_actions = 1
-  if (!granted("contents")) warn_contents = 1
-  if (!granted("pull-requests")) warn_pull = 1
-}
-function warn_all() {
-  warn_actions = 1
-  warn_contents = 1
-  warn_pull = 1
+function warn_permissions(all,    i, key) {
+  for (i = 1; i <= perm_count; i++) {
+    key = perm_key[i]
+    if (all || !granted(key)) warned[key] = 1
+  }
 }
 
 # Empty permissions values own an indented entry block.
-function process_block(p,    x, first, entry_indent, unparsed, low_any) {
-  reset_states()
+function process_block(p,    x, first, entry_indent, unparsed, low_any, i, key) {
   first = 0
   entry_indent = 0
   unparsed = 0
@@ -367,38 +342,39 @@ function process_block(p,    x, first, entry_indent, unparsed, low_any) {
     note_target(pk, pv)
   }
   if (all_granted()) return
-  low_any = low["actions"] || low["contents"] || low["pull-requests"]
+  low_any = 0
+  for (i = 1; i <= perm_count; i++)
+    if (low[perm_key[i]]) low_any = 1
   if (first && !unparsed && !low_any) {
-    if (!seen["actions"]) {
-      add_insert(p, pad(entry_indent) "actions: read")
-      edit_actions = 1
-    }
-    if (!seen["contents"]) {
-      add_insert(p, pad(entry_indent) "contents: read")
-      edit_contents = 1
-    }
-    if (!seen["pull-requests"]) {
-      add_insert(p, pad(entry_indent) "pull-requests: write")
-      edit_pull = 1
+    for (i = 1; i <= perm_count; i++) {
+      key = perm_key[i]
+      if (!seen[key]) {
+        add_insert(p, pad(entry_indent) perm_line[i])
+        edited[key] = 1
+      }
     }
     return
   }
-  warn_states()
+  warn_permissions(0)
 }
 
 # Flow maps use the same entry grammar and literal comma separators.
 function process_map(v,    inner, count, i) {
-  reset_states()
   inner = substr(v, 2, length(v) - 2)
-  if (clean(inner) == "") { warn_states(); return }
+  if (clean(inner) == "") { warn_permissions(0); return }
   count = split(inner, map_parts, ",")
   for (i = 1; i <= count; i++)
     if (parse_entry(map_parts[i])) note_target(pk, pv)
   if (all_granted()) return
-  warn_states()
+  warn_permissions(0)
 }
 
-function process_permissions(p,    raw_value, value) {
+function process_permissions(p,    raw_value, value, i, key) {
+  for (i = 1; i <= perm_count; i++) {
+    key = perm_key[i]
+    seen[key] = 0
+    low[key] = 0
+  }
   raw_value = substr(line[p], indent[p] + 1)
   match(raw_value, /^["']?permissions["']?[ \t]*:/)
   raw_value = substr(raw_value, RLENGTH + 1)
@@ -406,25 +382,21 @@ function process_permissions(p,    raw_value, value) {
   if (value == "") { process_block(p); return }
   if (value == "write-all") return
   if (value ~ /^\{.*\}$/) { process_map(value); return }
-  warn_all()
+  warn_permissions(1)
 }
 AWK
 
 # Determine whether a current caller will be kept before the ref warning below.
-KEEP_MODE="none"
 KEEP_SOURCE=""
-KEEP_CHANGED=0
 KEEP_EDITS=""
 KEEP_WARNING=""
 if [ -f "$WORKFLOW_PATH" ] && is_robin_workflow "$WORKFLOW_PATH"; then
   analyze_workflow "$WORKFLOW_PATH" "$tmp_kept" "$tmp_kept_meta"
   load_analysis "$tmp_kept_meta"
   if [ "$ANALYSIS_CURRENT" -gt 0 ]; then
-    KEEP_MODE="canonical"
     KEEP_SOURCE="$WORKFLOW_PATH"
     KEEP_EDITS="$ANALYSIS_EDITS"
     KEEP_WARNING="$ANALYSIS_WARNING"
-    if cmp -s "$WORKFLOW_PATH" "$tmp_kept"; then KEEP_CHANGED=0; else KEEP_CHANGED=1; fi
   fi
 elif [ ! -f "$WORKFLOW_PATH" ] && [ -d "$WORKFLOW_DIR" ]; then
   CURRENT_CALLER_FILES=0
@@ -439,12 +411,10 @@ elif [ ! -f "$WORKFLOW_PATH" ] && [ -d "$WORKFLOW_DIR" ]; then
     fi
   done < <(find "$WORKFLOW_DIR" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print)
   if [ "$CURRENT_CALLER_FILES" -eq 1 ]; then
-    KEEP_MODE="takeover"
     analyze_workflow "$KEEP_SOURCE" "$tmp_kept" "$tmp_kept_meta"
     load_analysis "$tmp_kept_meta"
     KEEP_EDITS="$ANALYSIS_EDITS"
     KEEP_WARNING="$ANALYSIS_WARNING"
-    if cmp -s "$KEEP_SOURCE" "$tmp_kept"; then KEEP_CHANGED=0; else KEEP_CHANGED=1; fi
   else
     KEEP_SOURCE=""
   fi
@@ -453,7 +423,7 @@ fi
 # Preserve an existing modern Robin ref unless ROBIN_REF explicitly overrides it.
 if [ "$REF_EXPLICIT" -eq 0 ]; then
   if [ "$ROBIN_WF_COUNT" -gt 1 ]; then
-    if [ "$KEEP_MODE" = "none" ]; then
+    if [ -z "$KEEP_SOURCE" ]; then
       warn "Multiple Robin workflows found; using default ref ($REF)."
     fi
   elif [ -n "$ROBIN_WF_SOURCE" ]; then
@@ -519,10 +489,6 @@ extract_with_overrides() {
     function pads(n, s) { s = ""; while (n-- > 0) s = s " "; return s }'
 }
 
-case "$REF" in
-  *[!A-Za-z0-9._/-]*|'') die "Invalid ROBIN_REF: $REF" ;;
-esac
-
 # Quoted heredoc: keeps ${{ secrets.* }} literal for GitHub Actions.
 cat > "$tmp_workflow" <<'YAML'
 # Generated by robin-review. Re-run `npx robin-review` to check for updates.
@@ -549,8 +515,36 @@ jobs:
 YAML
 sed "s|@__REF__|@${REF}|" "$tmp_workflow" > "$tmp_rendered"
 
-archive_workflow() {
-  local source_path="$1" base_name destination suffix=1
+# Only the starter path carries overrides; other paths leave their files untouched.
+if [ "$CUSTOM_IDENTITY" -eq 1 ] || is_robin_source_repository || \
+  { [ -f "$WORKFLOW_PATH" ] && ! is_robin_workflow "$WORKFLOW_PATH"; }; then
+  ROBIN_WF_SOURCE=""
+fi
+
+# Carry over the consumer's `with:` overrides (e.g. llm-temperature) so re-running the
+# installer never silently reverts documented settings. The splice assumes the heredoc
+# template above has no `with:` key of its own — keep it that way, or teach the splice
+# to merge, before ever adding template defaults.
+if [ -z "$KEEP_SOURCE" ] && [ -n "$ROBIN_WF_SOURCE" ]; then
+  extract_with_overrides "$ROBIN_WF_SOURCE" > "$tmp_with"
+  if [ -s "$tmp_with" ]; then
+    tmp_spliced="$(mktemp)"
+    awk -v wf="$tmp_with" '
+      { print }
+      /^    uses: antongulin\/robin\// && !done {
+        while ((getline line < wf) > 0) print line
+        done = 1
+      }' "$tmp_rendered" > "$tmp_spliced"
+    mv "$tmp_spliced" "$tmp_rendered"
+    if ! files_equal "$ROBIN_WF_SOURCE" "$tmp_rendered"; then
+      info "Preserved existing \`with:\` overrides from $ROBIN_WF_SOURCE."
+    fi
+  fi
+fi
+
+# Find the archive name once for both move and copy operations. Sets destination.
+archive_destination() {
+  local source_path="$1" base_name suffix=1
   mkdir -p "$ARCHIVE_DIR"
   base_name="$(basename "$source_path")"
   destination="$ARCHIVE_DIR/${base_name}.disabled"
@@ -558,6 +552,11 @@ archive_workflow() {
     destination="$ARCHIVE_DIR/${base_name}.${suffix}.disabled"
     suffix=$((suffix + 1))
   done
+}
+
+archive_workflow() {
+  local source_path="$1"
+  archive_destination "$source_path"
   if [ -f "$destination" ]; then
     rm -f "$source_path"
     info "Removed $source_path (identical copy already at $destination)."
@@ -570,14 +569,8 @@ archive_workflow() {
 
 # Keep the old bytes before an in-place edit, without moving the live workflow.
 copy_workflow_to_archive() {
-  local source_path="$1" base_name destination suffix=1
-  mkdir -p "$ARCHIVE_DIR"
-  base_name="$(basename "$source_path")"
-  destination="$ARCHIVE_DIR/${base_name}.disabled"
-  while [ -f "$destination" ] && ! files_equal "$source_path" "$destination"; do
-    destination="$ARCHIVE_DIR/${base_name}.${suffix}.disabled"
-    suffix=$((suffix + 1))
-  done
+  local source_path="$1"
+  archive_destination "$source_path"
   if [ -f "$destination" ]; then
     info "An identical copy of the previous $source_path is already at $destination."
   else
@@ -586,17 +579,6 @@ copy_workflow_to_archive() {
   fi
   # Reusing an identical destination still records the archived previous bytes.
   ARCHIVED_WORKFLOW_COUNT=$((ARCHIVED_WORKFLOW_COUNT + 1))
-}
-
-archive_robin_workflows() {
-  local skip_path="$1" candidate
-  [ -d "$WORKFLOW_DIR" ] || return 0
-  while IFS= read -r candidate; do
-    if is_robin_workflow "$candidate" && [ "$candidate" != "$skip_path" ]; then
-      archive_workflow "$candidate"
-      WORKFLOW_CHANGED=1
-    fi
-  done < <(find "$WORKFLOW_DIR" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print)
 }
 
 WORKFLOW_CHANGED=0
@@ -616,67 +598,57 @@ else
     die "$WORKFLOW_PATH exists but is not a Robin workflow. Move or rename it, then run again."
   fi
 
-  if [ "$KEEP_MODE" = "canonical" ]; then
-    archive_robin_workflows "$WORKFLOW_PATH"
-    if [ "$KEEP_CHANGED" -eq 1 ]; then
-      copy_workflow_to_archive "$WORKFLOW_PATH"
+  canonical_current=0
+  if [ -f "$WORKFLOW_PATH" ] && files_equal "$WORKFLOW_PATH" "$tmp_rendered"; then canonical_current=1; fi
+
+  # Keep a canonical file only when it is kept or already current.
+  archive_skip=""
+  if [ "$KEEP_SOURCE" = "$WORKFLOW_PATH" ] || [ "$canonical_current" -eq 1 ]; then
+    archive_skip="$WORKFLOW_PATH"
+  fi
+
+  if [ -d "$WORKFLOW_DIR" ]; then
+    while IFS= read -r candidate; do
+      if is_robin_workflow "$candidate"; then
+        if [ "$candidate" = "$archive_skip" ]; then continue; fi
+        archive_workflow "$candidate"
+        WORKFLOW_CHANGED=1
+      fi
+    done < <(find "$WORKFLOW_DIR" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print)
+  fi
+
+  if [ -n "$KEEP_SOURCE" ]; then
+    if [ "$KEEP_SOURCE" = "$WORKFLOW_PATH" ]; then
+      if [ -n "$KEEP_EDITS" ]; then
+        copy_workflow_to_archive "$WORKFLOW_PATH"
+        cat "$tmp_kept" > "$WORKFLOW_PATH"
+        WORKFLOW_CHANGED=1
+        info "Updated $WORKFLOW_PATH ($KEEP_EDITS); all other settings were kept."
+      elif [ -n "$KEEP_WARNING" ]; then
+        info "Kept $WORKFLOW_PATH unchanged."
+      else
+        info "$WORKFLOW_PATH is already current; its settings were kept."
+      fi
+    else
+      mkdir -p "$WORKFLOW_DIR"
       cat "$tmp_kept" > "$WORKFLOW_PATH"
       WORKFLOW_CHANGED=1
-      info "Updated $WORKFLOW_PATH ($KEEP_EDITS); all other settings were kept."
-    elif [ -n "$KEEP_WARNING" ]; then
-      info "Kept $WORKFLOW_PATH unchanged."
-    else
-      info "$WORKFLOW_PATH is already current; its settings were kept."
-    fi
-    if [ -n "$KEEP_WARNING" ]; then
-      warn "Robin needs more permissions than $WORKFLOW_PATH gives it. Set these yourself under permissions: $KEEP_WARNING."
-    fi
-  elif [ "$KEEP_MODE" = "takeover" ]; then
-    archive_robin_workflows ""
-    mkdir -p "$WORKFLOW_DIR"
-    cat "$tmp_kept" > "$WORKFLOW_PATH"
-    WORKFLOW_CHANGED=1
-    if [ "$KEEP_CHANGED" -eq 1 ] && [ -n "$KEEP_EDITS" ]; then
-      info "Created $WORKFLOW_PATH from $KEEP_SOURCE ($KEEP_EDITS); its settings were kept."
-    else
-      info "Created $WORKFLOW_PATH from $KEEP_SOURCE; its settings were kept."
-    fi
-    if [ -n "$KEEP_WARNING" ]; then
-      warn "Robin needs more permissions than $WORKFLOW_PATH gives it. Set these yourself under permissions: $KEEP_WARNING."
-    fi
-  else
-    # Carry over the consumer's `with:` overrides only on the old starter path. The
-    # splice assumes the heredoc template above has no `with:` key of its own — keep it
-    # that way, or teach the splice to merge, before ever adding template defaults.
-    if [ -n "$ROBIN_WF_SOURCE" ]; then
-      extract_with_overrides "$ROBIN_WF_SOURCE" > "$tmp_with"
-      if [ -s "$tmp_with" ]; then
-        tmp_spliced="$(mktemp)"
-        awk -v wf="$tmp_with" '
-          { print }
-          /^    uses: antongulin\/robin\// && !done {
-            while ((getline line < wf) > 0) print line
-            done = 1
-          }' "$tmp_rendered" > "$tmp_spliced"
-        mv "$tmp_spliced" "$tmp_rendered"
-        if ! files_equal "$ROBIN_WF_SOURCE" "$tmp_rendered"; then
-          info "Preserved existing \`with:\` overrides from $ROBIN_WF_SOURCE."
-        fi
+      if [ -n "$KEEP_EDITS" ]; then
+        info "Created $WORKFLOW_PATH from $KEEP_SOURCE ($KEEP_EDITS); its settings were kept."
+      else
+        info "Created $WORKFLOW_PATH from $KEEP_SOURCE; its settings were kept."
       fi
     fi
-
-    canonical_current=0
-    if [ -f "$WORKFLOW_PATH" ] && files_equal "$WORKFLOW_PATH" "$tmp_rendered"; then canonical_current=1; fi
-    if [ "$canonical_current" -eq 1 ]; then
-      archive_robin_workflows "$WORKFLOW_PATH"
-      info "$WORKFLOW_PATH is already current."
-    else
-      archive_robin_workflows ""
-      mkdir -p "$WORKFLOW_DIR"
-      mv "$tmp_rendered" "$WORKFLOW_PATH"
-      info "Created canonical $WORKFLOW_PATH (ref: ${REF})."
-      WORKFLOW_CHANGED=1
+    if [ -n "$KEEP_WARNING" ]; then
+      warn "Robin needs more permissions than $WORKFLOW_PATH gives it. Set these yourself under permissions: $KEEP_WARNING."
     fi
+  elif [ "$canonical_current" -eq 1 ]; then
+    info "$WORKFLOW_PATH is already current."
+  else
+    mkdir -p "$WORKFLOW_DIR"
+    mv "$tmp_rendered" "$WORKFLOW_PATH"
+    info "Created canonical $WORKFLOW_PATH (ref: ${REF})."
+    WORKFLOW_CHANGED=1
   fi
 fi
 
