@@ -30,13 +30,14 @@ const ACTION_ONLY_SECRETS = new Set([
 const WORKFLOW_ONLY_INPUTS = new Set(["runner"]);
 
 /**
- * Defer-to-config knobs must not force a boolean default of true/false on the
- * reusable workflow — that would override `.github/robin.yml`.
- * - request-changes: boolean, no default. GitHub turns an omitted value into false, so
- *   the standard workflow posts comments; a default of true would start blocking PRs.
- * - use-json-response-mode: string, default ""
+ * request-changes does not defer to `.github/robin.yml` in the reusable workflow. It is a
+ * boolean with no default, which GitHub turns into false when omitted, so the standard
+ * workflow posts comments. A default of true, or a string input with an empty default,
+ * would start blocking existing callers' PRs.
+ *
+ * The string inputs below do defer: an empty default lets `.github/robin.yml` apply.
  */
-const DEFER_BOOLEAN_NO_DEFAULT = ["request-changes"] as const;
+const OMITTED_IS_FALSE_BOOLEAN = ["request-changes"] as const;
 const DEFER_STRING_EMPTY_DEFAULT = ["use-json-response-mode", "bot-review-policy", "bot-allowlist", "agent-mode", "max-diff-size", "agent-max-diff-size", "estimated-request-token-budget"] as const;
 
 function parseActionInputs(source: string): string[] {
@@ -183,12 +184,12 @@ describe("reusable review workflow", () => {
     ]);
   });
 
-  it("keeps defer-to-config knobs from forcing an input default", () => {
-    for (const name of DEFER_BOOLEAN_NO_DEFAULT) {
+  it("keeps request-changes without a default and defer-to-config inputs empty", () => {
+    for (const name of OMITTED_IS_FALSE_BOOLEAN) {
       const block = workflowCallInputBlock(reviewWorkflow, name);
       expect(block).toBeDefined();
       expect(block).toContain("type: boolean");
-      // Ignore comments that mention "default"; only a real YAML key would break deferral.
+      // Ignore comments that mention "default"; only a real YAML key counts.
       expect(block).not.toMatch(/^\s*default:/m);
     }
     for (const name of DEFER_STRING_EMPTY_DEFAULT) {
