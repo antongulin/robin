@@ -109,7 +109,7 @@ user documentation; `skills/robin/` is the companion chat skill shipped for codi
 | `src/main.ts` | Entry point: event/trigger policy, input parsing, orchestration |
 | `src/git-utils.ts`, `src/native-diff.ts`, `src/native-process.ts` | PR diff API, authenticated native Git fallback, and owned process-group lifecycle; see runner and coverage limits in `docs/ADVANCED.md` |
 | `src/llm-client.ts`, `src/llm-retry.ts`, `src/llm-provider.ts` | LLM request shape, retries, provider detection |
-| `src/llm-factory.ts`, `src/anthropic-client.ts` | Choice of the client for an endpoint; Claude through Anthropic's Messages API as a subclass of `LLMClient` |
+| `src/llm-factory.ts`, `src/anthropic-client.ts`, `src/openai-responses-client.ts` | Choice of the client for an endpoint and model; Claude through Anthropic's Messages API and GPT-6 through OpenAI's Responses API as subclasses of `LLMClient` |
 | `src/request-budget.ts` | Complete serialized-request estimate, typed preflight rejection and output reserve; guard before physical-attempt accounting |
 | `src/usage-report.ts` | Passive per-invocation physical-attempt ledger, safe metric coverage, isolated Actions/local reporting |
 | `src/account-queue.ts` | Optional account queue client: lease and release requests, signature, answer validation, one report per lease; protocol in `docs/ADVANCED.md` |
@@ -235,7 +235,8 @@ input blank so the public `ollama` fallback sent to the SDK does not suppress re
 retries and outputs are byte-for-byte what they are without the feature. Protocol version 1
 is a public contract. Send exactly one report per lease, mask a received key before any other
 use, and never log a raw error, the queue address, a key or the signature. A refused account
-moves at most once per run. Only `review.yml` adds the `ROBIN_QUEUE_URL` variable fallback.
+moves at most once per run. Only `review.yml` adds the `ROBIN_QUEUE_URL` variable fallback; this
+repository's own `self-test.yml` passes the variable to both of its `./` steps.
 Process tests run the committed `dist/index.js`, so rebuild before `npm test`. See
 `docs/ADVANCED.md#account-queue-optional`.
 
@@ -252,15 +253,16 @@ publish raw provider messages, including compatibility and tool-support errors.
 Empty-response logs and failure messages use known completion-reason labels or `unknown` for
 invalid values.
 Low-level SDK debug logging can expose raw payloads.
-`native_content` (Claude's own content blocks, with their thinking) follows the same privacy rules,
+`native_content` (Claude's own content blocks or OpenAI's output items, with their reasoning) follows the same privacy rules,
 and it is valid only behind the unedited history that produced it. Any code that rewrites earlier
 messages must drop it from every message it keeps (`withoutNativeContent` in `src/agent-review.ts`);
-Claude rejects thinking blocks behind an edited history.
+Claude rejects thinking blocks behind an edited history, and OpenAI drops reasoning there.
 
 **Host-scoped provider handling.** A provider-specific request shape or error adaptation keys on
 that provider's official endpoint only (OpenCode Go `https://opencode.ai/zen/go/v1`, OpenCode
 pay-as-you-go `https://opencode.ai/zen/v1`, Mistral `https://api.mistral.ai/v1`, Anthropic
-`https://api.anthropic.com/v1`); every other host keeps the default shape and today's SDK errors.
+`https://api.anthropic.com/v1`, and for the Responses API OpenAI `https://api.openai.com/v1` with its
+regional hosts); every other host keeps the default shape and today's SDK errors.
 Mistral error-body normalization (`normalizeMistralErrorBody`, applied through the client's SDK
 subclass) handles only 400/422 bodies of the form `{object:"error", message}`, never copies the
 `input` echo, and passes 429/5xx through. Array `content` is read from `text` parts only where the
@@ -275,6 +277,13 @@ and errors that the shared rules in `src/llm-retry.ts` classify. For Claude: che
 against the current SDK types and Anthropic's docs, only append to a conversation, and change nothing
 in front of a cache marker between turns, or every later turn pays full price again.
 `src/anthropic-client.test.ts` pins the request shape and the append-only history.
+For OpenAI: `needsResponsesApi` picks the models (GPT-6 and later), and older models keep Chat
+Completions unchanged. Check request shapes against
+[OpenAI's docs](https://developers.openai.com/api/docs/guides/migrate-to-responses.md), because the installed
+SDK's types are older than these models. Keep `store: false`, send every output item back in its order, and
+keep the system prompt as the first `developer` message, because `instructions` are not cached. An error inside a
+200 reply gets a status from `toStatusError`, and its tokens stay unknown.
+`src/openai-responses-client.test.ts` pins the request shape and the replay.
 
 Installers preserve complete custom identity workflows (explicit token mappings, App
 token steps, or inherited secrets), including their refs, rather than reconstructing

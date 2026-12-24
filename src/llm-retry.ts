@@ -507,10 +507,16 @@ function causeStatus(error: unknown, wanted: number[], text = /(?:)/): number | 
 }
 
 /** Provider codes/types that make a 429 permanent rather than a short capacity burst. */
-const PERMANENT_RATE_LIMIT_CONDITIONS = new Set([
+export const PERMANENT_RATE_LIMIT_CONDITIONS: ReadonlySet<string> = new Set([
   "insufficient_quota",
   "billing_hard_limit_reached",
   "billing_not_active",
+  // OpenAI's current codes for used-up credit or a spend limit: https://developers.openai.com/api/docs/guides/error-codes
+  "credit_balance_exhausted",
+  "organization_spend_limit_exceeded",
+  "project_spend_limit_exceeded",
+  "api_key_spend_limit_exceeded",
+  "organization_usage_limit_exceeded",
 ]);
 
 /**
