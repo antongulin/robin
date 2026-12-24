@@ -18,6 +18,8 @@ export const DEFAULT_LLM_RATE_LIMIT_RETRY_DELAYS_MS = [5000, 10000, 20000, 40000
 /** A provider `Retry-After` hint is honored only inside this bounded window. */
 export const MIN_LLM_RATE_LIMIT_RETRY_DELAY_MS = 1000;
 export const MAX_LLM_RATE_LIMIT_RETRY_DELAY_MS = 60000;
+/** An account from the queue is given back when its 429s last longer than this. */
+export const LEASED_RATE_LIMIT_MAX_MS = 120_000;
 export const DEFAULT_LLM_TEMPERATURE = 0.1; // near-deterministic reviews
 /** OpenAI-compatible upper bound; some models (e.g. Kimi) only accept 1. */
 export const MAX_LLM_TEMPERATURE = 2;

@@ -1,6 +1,254 @@
 /******/ (() => { // webpackBootstrap
 /******/ 	var __webpack_modules__ = ({
 
+/***/ 81348:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.AccountQueue = void 0;
+/**
+ * Optional account queue: a service of the user's own picks the LLM account for one review.
+ * Robin asks once before the model work and reports once when it ends. Nothing here may fail
+ * the review, and no log line carries the address, a raw error, a body, the key or a signature.
+ */
+const node_crypto_1 = __nccwpck_require__(77598);
+const core = __importStar(__nccwpck_require__(37484));
+const version_1 = __nccwpck_require__(67913);
+/** One budget for the whole ask: both tries and reading the answer. */
+const ASK_TIMEOUT_MS = 10_000;
+const REPORT_TIMEOUT_MS = 5_000;
+const CANCEL_ASK_WAIT_MS = 3_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
+const ACCOUNT_NAME = /^\P{Cc}{1,128}$/u;
+const MODEL_NAME = /^\P{Cc}{1,256}$/u;
+const EFFORT_NAME = /^\P{Cc}{1,64}$/u;
+class AccountQueue {
+    address;
+    signingKey;
+    request;
+    usage;
+    isCancelled = false;
+    exclude = [];
+    active;
+    asking;
+    reported = Promise.resolve();
+    constructor(address, signingKey, request, usage) {
+        this.address = address;
+        this.signingKey = signingKey;
+        this.request = request;
+        this.usage = usage;
+    }
+    get cancelled() {
+        return this.isCancelled;
+    }
+    /** The leased account, or undefined when the configured inputs are to be used. */
+    lease() {
+        if (this.isCancelled)
+            return Promise.resolve(undefined);
+        this.asking = this.ask();
+        return this.asking;
+    }
+    /** Reports the end of the active lease once; without one, waits for a report already sent. */
+    release(outcome, httpStatus = null) {
+        const lease = this.active;
+        if (!lease)
+            return this.reported;
+        this.active = undefined;
+        if (this.isCancelled) {
+            outcome = "cancelled";
+            httpStatus = null;
+        }
+        if (outcome === "refused")
+            this.exclude.push(lease.id);
+        this.reported = this.report(lease, outcome, httpStatus);
+        return this.reported;
+    }
+    async cancel() {
+        this.isCancelled = true;
+        if (this.asking) {
+            // An ask in flight may be granting a lease right now.
+            let timer;
+            await Promise.race([this.asking, new Promise((resolve) => { timer = setTimeout(resolve, CANCEL_ASK_WAIT_MS); })]);
+            clearTimeout(timer);
+        }
+        await this.release("cancelled");
+    }
+    async ask() {
+        if (/[?#]/.test(this.address) || !isHttpsUrl(this.address)) {
+            return noLease("llm-queue-url must be an https URL without user info, query or fragment");
+        }
+        const body = JSON.stringify({
+            version: 1,
+            repository: this.request.repository,
+            pr_number: this.request.prNumber,
+            run_id: this.request.runId,
+            run_attempt: this.request.runAttempt,
+            command: this.request.command,
+            robin_version: (0, version_1.readPackageVersion)() ?? "unknown",
+            exclude: this.exclude,
+        });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
+        try {
+            // One try includes reading a 200: a connection that breaks there is a network error too.
+            const ask = async () => {
+                const answer = await this.send("lease", body, controller.signal);
+                return { status: answer.status, text: answer.status === 200 ? await answer.text() : "" };
+            };
+            let response = await ask().catch((error) => {
+                if (controller.signal.aborted)
+                    throw error;
+                return undefined;
+            });
+            if (!response || response.status >= 500)
+                response = await ask();
+            if (response.status === 204)
+                return noLease("no account is free", core.info);
+            if (response.status !== 200)
+                return noLease(`HTTP ${response.status}`);
+            const lease = this.readLease(response.text);
+            if (!lease)
+                return noLease("the answer did not match the protocol");
+            this.active = { id: lease.id, receivedAt: Date.now(), attemptsBefore: this.usage.attemptCount };
+            const effort = lease.reasoningEffort ? ` and reasoning effort "${lease.reasoningEffort}"` : "";
+            core.info(`Account queue: running on account "${lease.account}" with model "${lease.model}"${effort}.`);
+            return lease;
+        }
+        catch {
+            return noLease(controller.signal.aborted ? `no answer within ${ASK_TIMEOUT_MS / 1000} s` : "network error");
+        }
+        finally {
+            clearTimeout(timer);
+            // Closes a body nobody read, which would otherwise keep the process alive.
+            controller.abort();
+        }
+    }
+    readLease(text) {
+        let answer;
+        try {
+            answer = Object(JSON.parse(text));
+        }
+        catch {
+            // The parse error can quote the body, so it is dropped.
+            return undefined;
+        }
+        const { lease_id: id, account, model, api_key: apiKey, base_url: baseUrl, expires_at: expiresAt } = answer;
+        const effort = answer.reasoning_effort ?? "";
+        // Masked before any other check: an answer that is rejected still carried the key.
+        if (typeof apiKey === "string" && apiKey) {
+            core.setSecret(apiKey);
+            this.usage.addSecret(apiKey);
+        }
+        if (typeof id !== "string" || !UUID.test(id) || this.exclude.includes(id) ||
+            typeof account !== "string" || !ACCOUNT_NAME.test(account) ||
+            typeof model !== "string" || !MODEL_NAME.test(model) || !model.trim() ||
+            typeof apiKey !== "string" || !PRINTABLE_ASCII.test(apiKey) ||
+            typeof baseUrl !== "string" || !PRINTABLE_ASCII.test(baseUrl) || !isHttpsUrl(baseUrl) ||
+            typeof expiresAt !== "string" || Number.isNaN(Date.parse(expiresAt)) ||
+            typeof effort !== "string" || (effort.trim() !== "" && !EFFORT_NAME.test(effort)))
+            return undefined;
+        const reasoningEffort = effort.trim();
+        return { id, account, model, apiKey, baseUrl, ...(reasoningEffort ? { reasoningEffort } : {}) };
+    }
+    async report(lease, outcome, httpStatus) {
+        const body = JSON.stringify({
+            version: 1,
+            lease_id: lease.id,
+            outcome,
+            http_status: httpStatus,
+            usage: { ...this.usage.totalsSince(lease.attemptsBefore), duration_ms: Date.now() - lease.receivedAt },
+        });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), REPORT_TIMEOUT_MS);
+        let failure;
+        try {
+            const response = await this.send("release", body, controller.signal);
+            if (!response.ok)
+                failure = `HTTP ${response.status}`;
+        }
+        catch {
+            failure = controller.signal.aborted ? `no answer within ${REPORT_TIMEOUT_MS / 1000} s` : "network error";
+        }
+        finally {
+            clearTimeout(timer);
+            controller.abort();
+        }
+        if (failure)
+            core.warning(`Account queue: could not report the end of the lease (${failure}, non-fatal).`);
+    }
+    async send(call, body, signal) {
+        const url = new URL(`${this.address.replace(/\/+$/, "")}/v1/${call}`);
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const signature = (0, node_crypto_1.createHmac)("sha256", this.signingKey)
+            .update(`${timestamp}\nPOST\n${url.pathname}\n${body}`)
+            .digest("hex");
+        return fetch(url.href, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                "x-robin-timestamp": timestamp,
+                "x-robin-signature": `v1=${signature}`,
+            },
+            body,
+            redirect: "manual",
+            signal,
+        });
+    }
+}
+exports.AccountQueue = AccountQueue;
+function isHttpsUrl(value) {
+    try {
+        const url = new URL(value);
+        return url.protocol === "https:" && !url.username && !url.password;
+    }
+    catch {
+        return false;
+    }
+}
+function noLease(reason, log = core.warning) {
+    log(`Account queue: ${reason}; using the configured LLM inputs.`);
+    return undefined;
+}
+//# sourceMappingURL=account-queue.js.map
+
+/***/ }),
+
 /***/ 3265:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -917,7 +1165,7 @@ function hasRequiredPermission(permission, minimumPermission) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.MAX_LLM_TEMPERATURE = exports.DEFAULT_LLM_TEMPERATURE = exports.MAX_LLM_RATE_LIMIT_RETRY_DELAY_MS = exports.MIN_LLM_RATE_LIMIT_RETRY_DELAY_MS = exports.DEFAULT_LLM_RATE_LIMIT_RETRY_DELAYS_MS = exports.DEFAULT_LLM_RATE_LIMIT_COMPLETION_ATTEMPTS = exports.DEFAULT_LLM_ROUTER_RETRY_DELAY_MS = exports.DEFAULT_LLM_RETRY_DELAY_MS = exports.DEFAULT_LLM_ROUTER_COMPLETION_ATTEMPTS = exports.DEFAULT_LLM_COMPLETION_ATTEMPTS = exports.DEFAULT_LLM_ROUTER_FIRST_CHUNK_MS = exports.DEFAULT_LLM_ROUTER_TIMEOUT_MS = exports.LLM_WAIT_LOG_INTERVAL_MS = exports.DEFAULT_LLM_TIMEOUT_MS = void 0;
+exports.MAX_LLM_TEMPERATURE = exports.DEFAULT_LLM_TEMPERATURE = exports.LEASED_RATE_LIMIT_MAX_MS = exports.MAX_LLM_RATE_LIMIT_RETRY_DELAY_MS = exports.MIN_LLM_RATE_LIMIT_RETRY_DELAY_MS = exports.DEFAULT_LLM_RATE_LIMIT_RETRY_DELAYS_MS = exports.DEFAULT_LLM_RATE_LIMIT_COMPLETION_ATTEMPTS = exports.DEFAULT_LLM_ROUTER_RETRY_DELAY_MS = exports.DEFAULT_LLM_RETRY_DELAY_MS = exports.DEFAULT_LLM_ROUTER_COMPLETION_ATTEMPTS = exports.DEFAULT_LLM_COMPLETION_ATTEMPTS = exports.DEFAULT_LLM_ROUTER_FIRST_CHUNK_MS = exports.DEFAULT_LLM_ROUTER_TIMEOUT_MS = exports.LLM_WAIT_LOG_INTERVAL_MS = exports.DEFAULT_LLM_TIMEOUT_MS = void 0;
 exports.parseLLMTimeout = parseLLMTimeout;
 exports.parseLLMTemperature = parseLLMTemperature;
 exports.DEFAULT_LLM_TIMEOUT_MS = 600000; // 10 minutes
@@ -940,6 +1188,8 @@ exports.DEFAULT_LLM_RATE_LIMIT_RETRY_DELAYS_MS = [5000, 10000, 20000, 40000, 600
 /** A provider `Retry-After` hint is honored only inside this bounded window. */
 exports.MIN_LLM_RATE_LIMIT_RETRY_DELAY_MS = 1000;
 exports.MAX_LLM_RATE_LIMIT_RETRY_DELAY_MS = 60000;
+/** An account from the queue is given back when its 429s last longer than this. */
+exports.LEASED_RATE_LIMIT_MAX_MS = 120_000;
 exports.DEFAULT_LLM_TEMPERATURE = 0.1; // near-deterministic reviews
 /** OpenAI-compatible upper bound; some models (e.g. Kimi) only accept 1. */
 exports.MAX_LLM_TEMPERATURE = 2;
@@ -1784,6 +2034,7 @@ exports.ToolsUnsupportedError = ToolsUnsupportedError;
 class LLMClient {
     usageLedger;
     estimatedRequestTokenBudget;
+    leasedAccount;
     client;
     model;
     provider;
@@ -1805,9 +2056,14 @@ class LLMClient {
     responseFormat = "json_schema";
     tokenLimitParam = "max_tokens";
     droppedParams = [];
-    constructor(baseUrl, apiKey, model, maxOutputTokens, timeoutMs = config_1.DEFAULT_LLM_TIMEOUT_MS, maxAttempts = config_1.DEFAULT_LLM_COMPLETION_ATTEMPTS, temperature = config_1.DEFAULT_LLM_TEMPERATURE, onProgress, reasoningEffort, usageLedger, estimatedRequestTokenBudget = "off") {
+    /** Set once a leased account is refused; every later call repeats it without a request. */
+    refusal;
+    /** Start of a leased account's 429 streak. It outlives a call, which a caller's deadline can cut short. */
+    first429At;
+    constructor(baseUrl, apiKey, model, maxOutputTokens, timeoutMs = config_1.DEFAULT_LLM_TIMEOUT_MS, maxAttempts = config_1.DEFAULT_LLM_COMPLETION_ATTEMPTS, temperature = config_1.DEFAULT_LLM_TEMPERATURE, onProgress, reasoningEffort, usageLedger, estimatedRequestTokenBudget = "off", leasedAccount = false) {
         this.usageLedger = usageLedger;
         this.estimatedRequestTokenBudget = estimatedRequestTokenBudget;
+        this.leasedAccount = leasedAccount;
         this.model = model;
         this.temperature = temperature;
         this.routerModel = (0, llm_retry_1.isOpenRouterRouterModel)(model);
@@ -1928,6 +2184,10 @@ class LLMClient {
     getReasoningFallbackReason() {
         return this.reasoningFallbackReason;
     }
+    /** The status with which the provider refused a leased account; undefined otherwise. */
+    get refusedStatus() {
+        return this.refusal?.status;
+    }
     async progress(detail) {
         if (!this.onProgress)
             return;
@@ -1958,6 +2218,8 @@ class LLMClient {
         });
     }
     async complete(messages, options) {
+        if (this.refusal)
+            throw this.refusal.error;
         const logicalCall = this.usageLedger?.startCall() ?? 0;
         let trigger = "initial";
         let lastFinishReason = "unknown";
@@ -1971,6 +2233,7 @@ class LLMClient {
         // stops at `attemptLimit`.
         const attemptCeiling = Math.max(this.maxAttempts, this.rateLimitAttempts);
         let attemptsMade = 0;
+        const timeLeftOn429 = () => this.first429At + config_1.LEASED_RATE_LIMIT_MAX_MS - Date.now();
         for (let attempt = 1; attempt <= attemptCeiling; attempt++) {
             attemptsMade = attempt;
             (0, llm_retry_1.throwIfAborted)(options.signal);
@@ -1990,6 +2253,7 @@ class LLMClient {
                 }, config_1.LLM_WAIT_LOG_INTERVAL_MS);
                 waitTimer.unref?.();
                 const result = await this.performRequest(messages, { ...options, jsonResponseMode: useJson }, logicalCall, attempt, trigger);
+                this.first429At = undefined;
                 // An aborted caller discards any late result: cancellation is terminal, never a success.
                 (0, llm_retry_1.throwIfAborted)(options.signal);
                 if (result.finishReason === "length") {
@@ -2013,6 +2277,8 @@ class LLMClient {
                 // Cancellation is terminal: no retry, no compatibility step, no stall reclassification.
                 if (options.signal?.aborted || (0, llm_retry_1.isCancellationError)(error))
                     throw new llm_retry_1.LlmRequestCancelledError();
+                const limited = this.leasedAccount && (0, llm_retry_1.has429Status)(error);
+                this.first429At = limited ? this.first429At ?? Date.now() : undefined;
                 if (error instanceof CompletionLengthError || error instanceof CompletionRefusedError ||
                     error instanceof request_budget_1.EstimatedRequestBudgetError)
                     throw error;
@@ -2031,10 +2297,16 @@ class LLMClient {
                 }
                 core.warning(`LLM attempt ${attempt}/${attemptLimit} failed: ${providerFailureSummary(error)}`);
                 attemptLimit = rateLimited ? this.rateLimitAttempts : this.maxAttempts;
-                if (!(0, llm_retry_1.isRetriableLlmError)(error, this.retryContext()) || attempt >= attemptLimit) {
+                const refused = this.leasedAccount ? (0, llm_retry_1.accountRefusalStatus)(error) : undefined;
+                if (refused !== undefined || (limited && timeLeftOn429() <= 0) ||
+                    !(0, llm_retry_1.isRetriableLlmError)(error, this.retryContext()) || attempt >= attemptLimit) {
                     const attempts = `${attempt} attempt${attempt === 1 ? "" : "s"}`;
                     core.error(`LLM API error after ${attempts}: ${providerFailureSummary(error)}`);
-                    throw new LLMRequestError(`Failed to get response from LLM: ${providerFailureSummary(error)}`, { cause: error });
+                    const failure = new LLMRequestError(`Failed to get response from LLM: ${providerFailureSummary(error)}`, { cause: error });
+                    const status = refused ?? (limited ? 429 : undefined);
+                    if (status !== undefined)
+                        this.refusal = { status, error: failure };
+                    throw failure;
                 }
             }
             finally {
@@ -2045,9 +2317,11 @@ class LLMClient {
             // The loop ceiling covers the longer rate-limit schedule; stop at this attempt's cap.
             if (attempt >= attemptLimit)
                 break;
-            const waitMs = rateLimited
+            let waitMs = rateLimited
                 ? (0, llm_retry_1.computeRateLimitRetryDelayMs)(attempt, (0, llm_retry_1.parseRetryAfterMs)(lastError))
                 : (0, llm_retry_1.computeRetryDelayMs)(attempt, this.retryContext());
+            if (this.first429At !== undefined)
+                waitMs = Math.min(waitMs, timeLeftOn429());
             const reason = lastError === undefined ? "empty response" : providerFailureSummary(lastError);
             core.info(`Retrying LLM request in ${waitMs} ms (attempt ${attempt + 1}/${attemptLimit})...`);
             await this.progress(`Attempt ${attempt} did not succeed (${reason}). Retrying in ${Math.round(waitMs / 1000)}s…`);
@@ -2591,6 +2865,8 @@ exports.throwIfAborted = throwIfAborted;
 exports.requestTimeoutPhase = requestTimeoutPhase;
 exports.isRetriableLlmError = isRetriableLlmError;
 exports.isRateLimitError = isRateLimitError;
+exports.accountRefusalStatus = accountRefusalStatus;
+exports.has429Status = has429Status;
 exports.parseRetryAfterMs = parseRetryAfterMs;
 exports.shouldUseJsonResponseMode = shouldUseJsonResponseMode;
 exports.computeRetryDelayMs = computeRetryDelayMs;
@@ -3018,6 +3294,31 @@ function isRateLimitError(error) {
     }
     return false;
 }
+/**
+ * The 401, 402 or 403 with which a provider refuses the account itself, through the same bounded,
+ * cycle-safe cause walk: a router stall wrapper hides the native status in `cause`.
+ */
+function accountRefusalStatus(error) {
+    return causeStatus(error, [401, 402, 403]);
+}
+/** Any 429, including one that names a used-up quota and so is not `isRateLimitError`. */
+function has429Status(error) {
+    return causeStatus(error, [429]) !== undefined;
+}
+function causeStatus(error, wanted) {
+    const seen = new Set();
+    let current = error;
+    for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
+        if (!current || typeof current !== "object" || seen.has(current))
+            return undefined;
+        seen.add(current);
+        const status = Number(current.status);
+        if (wanted.includes(status))
+            return status;
+        current = current.cause;
+    }
+    return undefined;
+}
 /** Provider codes/types that make a 429 permanent rather than a short capacity burst. */
 const PERMANENT_RATE_LIMIT_CONDITIONS = new Set([
     "insufficient_quota",
@@ -3238,6 +3539,7 @@ const repo_config_1 = __nccwpck_require__(2800);
 const review_prompts_1 = __nccwpck_require__(60319);
 const commands_1 = __nccwpck_require__(30367);
 const trigger_1 = __nccwpck_require__(9717);
+const account_queue_1 = __nccwpck_require__(81348);
 async function run() {
     let usage;
     let octokit;
@@ -3248,6 +3550,10 @@ async function run() {
     let statusModel = "not configured";
     let reporter;
     let onJobCancelled;
+    let queue;
+    let client;
+    let outcome = "failed";
+    let httpStatus = null;
     try {
         const eventName = github.context.eventName;
         const payload = github.context.payload;
@@ -3313,12 +3619,23 @@ async function run() {
         const apiKey = suppliedApiKey || "ollama";
         const baseUrl = core.getInput("llm-base-url") || "";
         const model = core.getInput("model") || "";
+        const queueUrl = core.getInput("llm-queue-url") || "";
         usage = new usage_report_1.UsageLedger([suppliedApiKey, token]);
         usage.configure({ repository: `${owner}/${repo}`, pr_number: prNumber, command,
             head_sha: eventName === "pull_request" ? payload.pull_request?.head?.sha ?? null : null,
             head_provenance: eventName === "pull_request" ? "event" : null,
             run_id: process.env.GITHUB_RUN_ID ?? null, run_attempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
             requested_model: model, provider: (0, llm_provider_1.detectLlmProvider)(baseUrl) });
+        // Created this early so that a cancel at any later point keeps it from asking.
+        if (queueUrl && !suppliedApiKey) {
+            core.info("Account queue: llm-queue-url is set without llm-api-key, which signs its requests; using the configured LLM inputs.");
+        }
+        else if (queueUrl) {
+            queue = new account_queue_1.AccountQueue(queueUrl, suppliedApiKey, {
+                repository: `${owner}/${repo}`, prNumber, command: command === "summary" ? "summary" : "review",
+                runId: process.env.GITHUB_RUN_ID ?? "", runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? "",
+            }, usage);
+        }
         const failOnHigh = core.getInput("fail-on-high") === "true";
         const maxDiffSizeInput = core.getInput("max-diff-size") || "";
         const maxCommentsInput = core.getInput("max-comments") || "25";
@@ -3390,9 +3707,8 @@ async function run() {
             }
         };
         registerJobCancelHandler(async () => {
-            if (onJobCancelled) {
-                await onJobCancelled();
-            }
+            // Together, so the queue report does not wait for the status comment.
+            await Promise.allSettled([queue?.cancel(), onJobCancelled?.()]);
         });
         if (!baseUrl) {
             throw new Error("Input required and not supplied: llm-base-url");
@@ -3419,7 +3735,7 @@ async function run() {
         else {
             core.info("Reasoning effort: not set (using the provider/model default; no reasoning configuration sent)");
         }
-        usage.configure({ requested_effort: { state: reasoningEffort ? "configured" : reasoningEffortConfigured ? "off" : "unset", value: reasoningEffort ?? null } });
+        usage.configure({ requested_effort: requestedEffort(reasoningEffort, reasoningEffortConfigured) });
         if (eventName === "issue_comment" && !observedHead) {
             try {
                 observedHead = await fetchHeadSha(octokit, owner, repo, prNumber);
@@ -3453,37 +3769,97 @@ async function run() {
         const reviewInstructions = command === "review"
             ? await loadReviewInstructions(octokit, gitUtils, owner, repo, prNumber, inlineReviewInstructions, reviewInstructionsFile, baseRef)
             : "";
-        const llm = (0, llm_factory_1.createLLMClient)(baseUrl, apiKey, model, maxOutputTokens, llmTimeoutMs, undefined, llmTemperature, (detail) => reporter?.setProvider(detail), reasoningEffort, usage, estimatedRequestTokenBudget);
         const useJsonMode = command === "review" && jsonResponseMode;
+        // A lease's effort takes the place of the input, through the same resolvers.
+        const effortFor = (leaseEffort) => {
+            const input = leaseEffort || reasoningEffortInput;
+            return { value: (0, repo_config_1.resolveReasoningEffort)(input, repoConfig), configured: (0, repo_config_1.isReasoningEffortConfigured)(input, repoConfig) };
+        };
+        // Everything that talks to the model, so that a refused account restarts all of it.
+        const runModel = async (account, leased) => {
+            const effort = effortFor(account.reasoningEffort);
+            const llm = client = (0, llm_factory_1.createLLMClient)(account.baseUrl, account.apiKey, account.model, maxOutputTokens, llmTimeoutMs, undefined, llmTemperature, (detail) => reporter?.setProvider(detail), effort.value, usage, estimatedRequestTokenBudget, leased);
+            let reviewText;
+            let reviewStats;
+            let findings;
+            if (command === "summary") {
+                reviewText = (await runSummary(llm, reviewDiff, maxDiffSize)).content;
+            }
+            else {
+                ({ content: reviewText, stats: reviewStats } = await runAgentOrSingleShotReview({
+                    octokit: octokit,
+                    owner,
+                    repo,
+                    prNumber,
+                    headSha: observedHead,
+                    llm,
+                    diff: reviewDiff,
+                    maxDiffSize,
+                    agentDiff: reviewDiff,
+                    agentMaxDiffSize,
+                    changedFiles: (0, diff_filter_1.splitDiffIntoFiles)(reviewDiff).map((file) => file.path),
+                    reviewInstructions,
+                    useJsonMode,
+                    agentMode,
+                    agentMaxTurns,
+                    reporter: reporter,
+                    usage,
+                }));
+                core.info("Parsing review response...");
+                let parsedReview = review_parser_1.ReviewParser.parseDetailed(reviewText);
+                findings = parsedReview.findings;
+                if ((0, review_retry_1.shouldRetryStructuredReview)(findings, parsedReview.usedJson)) {
+                    core.warning("Structured review parse was empty; retrying once with JSON-only instructions.");
+                    reporter.setStep("First pass returned no parseable findings — retrying with JSON-only instructions…");
+                    const retryText = (await runReview(llm, reviewDiff, `${reviewInstructions}\n\nReturn ONLY a single valid JSON object. Do not use markdown.`, true, {
+                        mode: "single-shot review",
+                        setting: "max-diff-size",
+                        limit: maxDiffSize,
+                        detail: "structured JSON retry",
+                    }, { phase: "structured-retry" })).content;
+                    parsedReview = review_parser_1.ReviewParser.parseDetailed(retryText);
+                    findings = parsedReview.findings;
+                }
+            }
+            return { llm, reviewText, reviewStats, findings, effortConfigured: effort.configured };
+        };
+        const ownAccount = { baseUrl, apiKey, model };
+        const useAccount = (account) => {
+            const effort = effortFor(account.reasoningEffort);
+            usage?.configure({ requested_model: account.model, provider: (0, llm_provider_1.detectLlmProvider)(account.baseUrl),
+                requested_effort: requestedEffort(effort.value, effort.configured) });
+            reporter?.setModel(account.model);
+        };
+        // A diff over this cap stops the run before its first request, so it takes no account.
+        const diffCap = command === "summary" || agentMode === "off" ? maxDiffSize : agentMaxDiffSize;
+        const lease = reviewDiff.length <= diffCap ? await queue?.lease() : undefined;
+        if (queue?.cancelled)
+            return;
+        if (lease)
+            useAccount(lease);
+        let result;
+        try {
+            result = await runModel(lease ?? ownAccount, lease !== undefined);
+        }
+        catch (error) {
+            // Only a leased client has a refused status. The second run is outside this block: one move per run.
+            const refused = client?.refusedStatus;
+            if (!queue || refused === undefined)
+                throw error;
+            core.warning(`Account queue: the leased account was refused (HTTP ${refused}); starting again.`);
+            await queue.release("refused", refused);
+            reporter.setStep("The account from the queue was refused — starting again…");
+            const next = await queue.lease();
+            if (queue.cancelled)
+                return;
+            useAccount(next ?? ownAccount);
+            result = await runModel(next ?? ownAccount, next !== undefined);
+        }
+        const { llm, reviewText, reviewStats, effortConfigured } = result;
+        const findings = result.findings; // set for every review; the summary path never reads it
         // Only a user-configured effort earns a PR-visible "fix your config" notice; a rejected
         // default falls back quietly in the logs.
-        const reasoningNoticeReason = () => reasoningEffortConfigured ? llm.getReasoningFallbackReason() : undefined;
-        let reviewText;
-        let reviewStats;
-        if (command === "summary") {
-            reviewText = (await runSummary(llm, reviewDiff, maxDiffSize)).content;
-        }
-        else {
-            ({ content: reviewText, stats: reviewStats } = await runAgentOrSingleShotReview({
-                octokit,
-                owner,
-                repo,
-                prNumber,
-                headSha: observedHead,
-                llm,
-                diff: reviewDiff,
-                maxDiffSize,
-                agentDiff: reviewDiff,
-                agentMaxDiffSize,
-                changedFiles: (0, diff_filter_1.splitDiffIntoFiles)(reviewDiff).map((file) => file.path),
-                reviewInstructions,
-                useJsonMode,
-                agentMode,
-                agentMaxTurns,
-                reporter,
-                usage,
-            }));
-        }
+        const reasoningNoticeReason = () => effortConfigured ? llm.getReasoningFallbackReason() : undefined;
         usage.state = "completed";
         if (command === "summary") {
             // Post summary as a regular comment
@@ -3498,21 +3874,6 @@ async function run() {
         }
         else {
             // Full review parsed and posted as a review
-            core.info("Parsing review response...");
-            let parsedReview = review_parser_1.ReviewParser.parseDetailed(reviewText);
-            let findings = parsedReview.findings;
-            if ((0, review_retry_1.shouldRetryStructuredReview)(findings, parsedReview.usedJson)) {
-                core.warning("Structured review parse was empty; retrying once with JSON-only instructions.");
-                reporter.setStep("First pass returned no parseable findings — retrying with JSON-only instructions…");
-                const retryText = (await runReview(llm, reviewDiff, `${reviewInstructions}\n\nReturn ONLY a single valid JSON object. Do not use markdown.`, true, {
-                    mode: "single-shot review",
-                    setting: "max-diff-size",
-                    limit: maxDiffSize,
-                    detail: "structured JSON retry",
-                }, { phase: "structured-retry" })).content;
-                parsedReview = review_parser_1.ReviewParser.parseDetailed(retryText);
-                findings = parsedReview.findings;
-            }
             core.info(`Found ${findings.high.length} high, ${findings.medium.length} medium, ${findings.low.length} low, ${findings.suggestions.length} suggestions`);
             const reviewer = new github_reviewer_1.GitHubReviewer(octokit, maxComments);
             await reviewer.postReview(owner, repo, prNumber, findings, requestChanges);
@@ -3524,11 +3885,15 @@ async function run() {
             }
         }
         onJobCancelled = undefined;
+        outcome = "completed";
         core.info("Done.");
     }
     catch (error) {
         if (usage)
             usage.state = "failed";
+        const refused = client?.refusedStatus;
+        outcome = refused === undefined ? "failed" : "refused";
+        httpStatus = refused ?? providerStatus(error);
         const message = error instanceof Error ? error.message : String(error);
         await reporter?.close();
         if (octokit && statusOwner && statusRepo && statusCommentId) {
@@ -3542,6 +3907,7 @@ async function run() {
             await reporter?.close();
         }
         finally {
+            await queue?.release(outcome, httpStatus);
             if (usage) {
                 try {
                     await (0, usage_report_1.publishUsageReport)(usage);
@@ -3550,6 +3916,9 @@ async function run() {
             }
         }
     }
+}
+function requestedEffort(effort, configured) {
+    return { state: effort ? "configured" : configured ? "off" : "unset", value: effort ?? null };
 }
 async function addEyesReaction(octokit, owner, repo, commentId) {
     if (!commentId)
@@ -3685,6 +4054,12 @@ function errorCauseChain(error, maxNodes = 8) {
             pending.push(fallbackCause);
     }
     return chain;
+}
+/** The model provider's HTTP status behind a failed run; a GitHub status never counts. */
+function providerStatus(error) {
+    const failure = errorCauseChain(error).find((entry) => entry instanceof llm_client_1.LLMRequestError);
+    const statuses = errorCauseChain(failure).map((entry) => entry.status);
+    return statuses.find((status) => typeof status === "number") ?? null;
 }
 function buildFailedStatusBody(error, command) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -3968,6 +4343,9 @@ async function runAgentOrSingleShotReview(params) {
             throw error;
         // Cancellation is terminal: a caller abort must not start another physical request.
         if ((0, llm_retry_1.isCancellationError)(error))
+            throw error;
+        // A refused account would refuse the diff-only review too; the caller moves to another one.
+        if (params.llm.refusedStatus !== undefined)
             throw error;
         // Handle fallback rejection before the asynchronous snapshot cleanup in finally.
         if (error instanceof llm_client_1.ToolsUnsupportedError) {
@@ -5904,6 +6282,11 @@ class StatusReporter {
         this.mode = mode;
         this.schedule();
     }
+    /** The model that runs from now on, when it differs from the configured one. */
+    setModel(model) {
+        this.options.model = model;
+        this.schedule();
+    }
     /** A one-off step outside the agent loop (snapshot download, fallback notice, JSON retry). */
     setStep(detail) {
         this.step = detail;
@@ -6106,6 +6489,8 @@ function normalizeUsage(value) {
 class UsageLedger {
     invocationId = (0, node_crypto_1.randomUUID)();
     attempts = [];
+    /** Attempts refused with a 4xx. Kept beside the rows, so the report itself does not change. */
+    refused = new Set();
     logicalCalls = 0;
     coverageLost = false;
     agentActivity = null;
@@ -6117,6 +6502,23 @@ class UsageLedger {
     };
     state = "skipped";
     constructor(secrets = []) { this.secrets = secrets.filter(Boolean); }
+    /** A credential received during the run; report identifiers must never carry it. */
+    addSecret(value) { if (value)
+        this.secrets.push(value); }
+    get attemptCount() { return this.attempts.length; }
+    /**
+     * Counts for the attempts after the first `start`. A refused attempt used no tokens. A sum that
+     * misses the count of any other attempt is null, never partial.
+     */
+    totalsSince(start) {
+        return this.observe(() => {
+            const attempts = this.attempts.slice(start);
+            const { metrics } = this.aggregate(attempts.filter(attempt => !this.refused.has(attempt)));
+            const whole = ({ complete, observed_sum }) => complete ? observed_sum ?? 0 : null;
+            return { requests: attempts.length, input_tokens: whole(metrics.prompt_tokens),
+                cached_input_tokens: whole(metrics.cached_input_tokens), output_tokens: whole(metrics.completion_tokens) };
+        }) ?? { requests: null, input_tokens: null, cached_input_tokens: null, output_tokens: null };
+    }
     /** Fixed failure handling also contains hostile provider getters/normalization errors. */
     observe(fn) {
         try {
@@ -6221,6 +6623,9 @@ class UsageLedger {
             const envelope = error?.error;
             if (envelope?.usage !== undefined)
                 this.capture(record, { usage: envelope.usage });
+            const status = Number(error?.status);
+            if (record && status >= 400 && status <= 499)
+                this.refused.add(record);
         });
     }
     received(record) {
