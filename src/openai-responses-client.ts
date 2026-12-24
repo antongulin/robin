@@ -30,7 +30,8 @@ export class OpenAIResponsesClient extends LLMClient {
     const effort = this.reasoningFallbackActive ? undefined : this.reasoningEffort;
     const body: ResponsesRequest = {
       model: this.model,
-      // Nothing is kept at OpenAI, so each reply carries its reasoning encrypted for the next turn.
+      // OpenAI keeps no response to continue from, so each reply carries its reasoning, encrypted, by default:
+      // https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses
       store: false,
       input: toInput(messages),
       ...(effort ? { reasoning: { effort: effort as OpenAI.ReasoningEffort } } : {}),
@@ -75,11 +76,13 @@ export class OpenAIResponsesClient extends LLMClient {
     const usage = toChatUsage(response.usage);
     this.usageLedger?.capture(record, { model: response.model, usage, choices: [{ finish_reason: finishReason }] });
     this.usageLedger?.received(record);
-    if (response.status === "failed") throw toStatusError(response.error);
+    // Text or tool calls of a reply that never finished are not an answer.
+    if (response.status !== "completed" && response.status !== "incomplete") throw toStatusError(response.error);
     if (refused) throw new CompletionRefusedError(filtered ? "content_filter" : undefined);
 
-    const answer = messages.filter(({ phase }) => phase !== "commentary");
-    const content = (answer.length > 0 ? answer : messages).flatMap(message => message.content)
+    // Commentary is never the answer. Beside tool calls it is all the text there is.
+    const spoken = calls.length > 0 ? messages : messages.filter(({ phase }) => phase !== "commentary");
+    const content = spoken.flatMap(message => message.content)
       .map(part => (part.type === "output_text" ? part.text : "")).join("");
     return {
       content,

@@ -148,8 +148,9 @@ describe("replies", () => {
     expect(await client.chatCompletion("system", "user")).toMatchObject({ content: '{"summary":"ok"}', finishReason: "stop" });
   });
 
-  test("a reply without text is asked for again", async () => {
-    const { client, requests } = offline(index => reply(index === 0 ? [reasoning("1")] : [message("ok")]));
+  test.each([["text", [reasoning("1")]], ["an answer beside its commentary", [message("I will check the callers.", "commentary")]]])(
+    "a reply without %s is asked for again", async (_case, output) => {
+    const { client, requests } = offline(index => reply(index === 0 ? output : [message("ok")]));
     expect((await client.chatCompletion("system", "user")).content).toBe("ok");
     expect(requests).toHaveLength(2);
   });
@@ -226,5 +227,11 @@ describe("errors", () => {
     expect(client.refusedStatus).toBe(refusedStatus);
     expect(totals()).toEqual({ requests: sent, input_tokens: null, cached_input_tokens: null, output_tokens: null });
     expect(error.message + logs()).not.toContain("PRIVATE_FAILURE");
+  });
+
+  test("a reply that never finished is asked for again, not used", async () => {
+    const { client, requests } = offline(index => reply([message(index === 0 ? "half" : "ok")], index === 0 ? { status: "cancelled" } : {}));
+    expect((await client.chatCompletion("system", "user")).content).toBe("ok");
+    expect(requests).toHaveLength(2);
   });
 });

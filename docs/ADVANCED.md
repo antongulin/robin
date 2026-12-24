@@ -1053,10 +1053,12 @@ as `https://eu.api.openai.com/v1`) and a model named `gpt-6…` or later, Robin 
 [Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses). Older OpenAI models
 and every other address, including a proxy that serves the same model, keep the chat-completions format.
 
-- **Nothing stored.** Every request sends `store: false`. OpenAI returns the model's reasoning encrypted,
-  and Robin sends it back unchanged on the next turn, with the tool results behind it. When Robin trims
-  or compacts the history, it leaves the earlier reasoning out, because OpenAI drops reasoning behind an
-  edited history.
+- **No stored responses.** Every request sends `store: false`, so OpenAI keeps no response for later use.
+  Its [abuse monitoring logs](https://developers.openai.com/api/docs/guides/your-data) still apply, as they
+  do to Chat Completions.
+- **Reasoning.** OpenAI returns the model's reasoning encrypted, and Robin sends it back unchanged on the
+  next turn, with the tool results behind it. When Robin trims or compacts the history, it leaves the
+  earlier reasoning out, because OpenAI drops reasoning behind an edited history.
 - **Caching.** In agent mode, OpenAI [caches](https://developers.openai.com/api/docs/guides/prompt-caching)
   the growing conversation by itself, and later turns read the earlier input at a lower price. Writing to
   the cache costs more than plain input, so a single-shot review and `/summary`, which send their input
