@@ -66,6 +66,8 @@ export type ChatMessage =
   | (OpenAI.Chat.Completions.ChatCompletionAssistantMessageParam & {
       /** Private provider metadata, replayed unchanged only on its own assistant message. */
       reasoning_content?: string;
+      /** Private native content of this turn; valid only behind the unedited history that produced it. */
+      native_content?: readonly unknown[];
     });
 export type ToolDefinition = OpenAI.Chat.Completions.ChatCompletionTool;
 
@@ -79,6 +81,8 @@ export interface ChatCompletionResult {
   content: string;
   /** Private assistant replay metadata; never use as visible review or summary text. */
   reasoningContent?: string;
+  /** Private native content for replay; never use as visible review or summary text. */
+  nativeContent?: readonly unknown[];
   model?: string;
   toolCalls?: ToolCall[];
   finishReason?: string;
@@ -119,6 +123,14 @@ export class CompletionLengthError extends Error {
   }
 }
 
+/** The model declined to answer. The same request would be declined again, so it is not retried. */
+export class CompletionRefusedError extends Error {
+  constructor(category?: string) {
+    super(`The model refused this request (stop_reason=refusal${category ? `, category=${category}` : ""}). Partial text and tool calls were discarded.`);
+    this.name = "CompletionRefusedError";
+  }
+}
+
 /** Unknown completion metadata must not become diagnostic text. */
 function finishReasonLabel(reason: unknown): string {
   return typeof reason === "string" && ["stop", "length", "tool_calls", "content_filter", "function_call"].includes(reason)
@@ -153,7 +165,7 @@ export class LLMRequestError extends Error {
   }
 }
 
-function extractUsage(value: unknown): CompletionUsage | undefined {
+export function extractUsage(value: unknown): CompletionUsage | undefined {
   if (!value || typeof value !== "object") return undefined;
   const raw = value as Record<string, unknown>;
   const details = raw.completion_tokens_details;
@@ -208,7 +220,7 @@ export class ToolsUnsupportedError extends Error {
   }
 }
 
-interface CompletionOptions {
+export interface CompletionOptions {
   usageContext?: UsageContext;
   jsonResponseMode: boolean;
   tools?: ToolDefinition[];
@@ -228,23 +240,31 @@ type ReasoningRequest = {
 type ChatRequest = Omit<OpenAI.Chat.Completions.ChatCompletionCreateParams, "reasoning_effort"> &
   ReasoningRequest;
 
+/** One provider request: the exact body to send, and the request facts the usage ledger records. */
+export interface ProviderRequest {
+  body: object;
+  stream: boolean;
+  effort?: { field: string; value: string };
+  outputLimit?: { field: string; value: number };
+}
+
 type TokenLimitParam = "max_tokens" | "max_completion_tokens";
 
 export class LLMClient {
   private client: OpenAI;
-  private model: string;
+  protected model: string;
   private provider: LlmProvider;
   private openCodeGo: boolean;
   private readonly mistral: boolean;
-  private maxOutputTokens?: number;
+  protected maxOutputTokens?: number;
   private maxAttempts: number;
   /** Attempts allowed for native 429s; equals `maxAttempts` when the caller configured one. */
   private rateLimitAttempts: number;
   private routerModel: boolean;
   private temperature: number;
   private onProgress?: LlmProgressHandler;
-  private reasoningEffort?: string;
-  private reasoningFallbackActive = false;
+  protected reasoningEffort?: string;
+  protected reasoningFallbackActive = false;
   private reasoningFallbackReason?: ReasoningFallbackReason;
   /** Request-shape compatibility state; adjusted once per rejected parameter and kept for the run. */
   private sendTemperature = true;
@@ -263,7 +283,7 @@ export class LLMClient {
     temperature = DEFAULT_LLM_TEMPERATURE,
     onProgress?: LlmProgressHandler,
     reasoningEffort?: string,
-    private readonly usageLedger?: UsageLedger,
+    protected readonly usageLedger?: UsageLedger,
     private readonly estimatedRequestTokenBudget: EstimatedRequestTokenBudget = "off"
   ) {
     this.model = model;
@@ -321,7 +341,8 @@ export class LLMClient {
       );
     }
 
-    if (this.provider === "anthropic") {
+    // A subclass speaks the provider's native API, where this limit does not apply.
+    if (this.provider === "anthropic" && new.target === LLMClient) {
       if (this.reasoningEffort) {
         core.info(
           "Anthropic's OpenAI-compatible endpoint ignores reasoning-effort controls; reasoning-effort is not sent. Claude decides its own thinking depth."
@@ -516,7 +537,8 @@ export class LLMClient {
       } catch (error) {
         // Cancellation is terminal: no retry, no compatibility step, no stall reclassification.
         if (options.signal?.aborted || isCancellationError(error)) throw new LlmRequestCancelledError();
-        if (error instanceof CompletionLengthError || error instanceof EstimatedRequestBudgetError) throw error;
+        if (error instanceof CompletionLengthError || error instanceof CompletionRefusedError ||
+          error instanceof EstimatedRequestBudgetError) throw error;
         trigger = "outer-error-retry";
         lastError = error;
         if (options.tools && isToolsUnsupportedError(error)) {
@@ -592,51 +614,69 @@ export class LLMClient {
       // Checked before the physical ledger row and dispatch, and again after any awaited
       // progress or compatibility work above.
       throwIfAborted(options.signal);
-      const request = this.buildMessagesRequest(messages, options);
-      assertRequestFits(request, this.estimatedRequestTokenBudget, request.max_tokens ?? request.max_completion_tokens ?? undefined);
+      const request = this.prepareRequest(messages, options);
+      assertRequestFits(request.body, this.estimatedRequestTokenBudget, request.outputLimit?.value);
       const record = this.usageLedger?.begin(options.usageContext, logicalCall, outerAttempt, ++compatibility,
         compatibility > 1 ? "compatibility-retry" : trigger, {
-          model: this.model, stream: this.routerModel,
-          effort: request.reasoning?.effort ?? request.reasoning_effort,
-          effortField: request.reasoning ? "reasoning" : request.reasoning_effort !== undefined ? "reasoning_effort" : undefined,
+          model: this.model, stream: request.stream,
+          effort: request.effort?.value, effortField: request.effort?.field,
           effortRemoved: this.reasoningFallbackActive,
-          output: request.max_tokens ?? request.max_completion_tokens ?? undefined,
-          outputField: request.max_tokens !== undefined ? "max_tokens" : request.max_completion_tokens !== undefined ? "max_completion_tokens" : undefined,
+          output: request.outputLimit?.value, outputField: request.outputLimit?.field,
         });
       let outcome: "accepted" | "empty" | "length" | "error" = "error";
       let adjustment: CompatibilityAdjustment | null = null;
       try {
-        const result = await this.dispatch(request, record, options.signal);
+        const result = await this.sendRequest(request, record, options.signal);
         throwIfAborted(options.signal);
         outcome = result.finishReason === "length" ? "length" : result.content || result.toolCalls?.length ? "accepted" : "empty";
         return result;
       } catch (error) {
         this.usageLedger?.captureError(record, error);
         if (options.signal?.aborted || isCancellationError(error)) throw new LlmRequestCancelledError();
-        if (await this.applyReasoningFallback(error)) { adjustment = "reasoning"; continue; }
-        if (this.applyParameterFallback(error, request)) {
-          const param = findUnsupportedRequestParam(error, this.sentDroppableParams(request));
-          adjustment = param === "temperature" ? "temperature" : param === "response_format" ? "response-format" : "output-limit";
-          continue;
-        }
-        throw error;
+        adjustment = await this.adjustRequest(error, request);
+        if (!adjustment) throw error;
       } finally {
         this.usageLedger?.finish(record, outcome, adjustment);
       }
     }
   }
 
-  private async applyReasoningFallback(error: unknown): Promise<boolean> {
-    if (this.openCodeGo || this.reasoningFallbackActive || !this.reasoningEffort || this.provider === "anthropic") {
-      return false;
-    }
+  /** Build one request in the provider's wire format. A native client overrides this, `sendRequest` and `adjustRequest`. */
+  protected prepareRequest(messages: ChatMessage[], options: CompletionOptions): ProviderRequest {
+    const body = this.buildMessagesRequest(messages, options);
+    const effort = body.reasoning?.effort ?? body.reasoning_effort;
+    const outputLimit = body.max_tokens ?? body.max_completion_tokens;
+    return {
+      body,
+      stream: this.routerModel,
+      ...(effort !== undefined ? { effort: { field: body.reasoning ? "reasoning" : "reasoning_effort", value: effort } } : {}),
+      ...(typeof outputLimit === "number"
+        ? { outputLimit: { field: body.max_tokens !== undefined ? "max_tokens" : "max_completion_tokens", value: outputLimit } } : {}),
+    };
+  }
 
-    const fallbackReason = isUnsupportedReasoningEffortError(error, this.reasoningEffort)
-      ? "unsupported"
-      : isInvalidReasoningEffortError(error, this.reasoningEffort)
-        ? "invalid-value"
-        : undefined;
-    if (!fallbackReason) return false;
+  protected sendRequest(request: ProviderRequest, record?: UsageAttempt, signal?: AbortSignal): Promise<ChatCompletionResult> {
+    return this.dispatch(request.body as ChatRequest, record, signal);
+  }
+
+  /** Change the request shape after a rejection; null means the error surfaces as it is. */
+  protected async adjustRequest(error: unknown, request: ProviderRequest): Promise<CompatibilityAdjustment | null> {
+    if (!this.openCodeGo && this.provider !== "anthropic") {
+      const reason = isUnsupportedReasoningEffortError(error, this.reasoningEffort)
+        ? "unsupported"
+        : isInvalidReasoningEffortError(error, this.reasoningEffort)
+          ? "invalid-value"
+          : undefined;
+      if (reason && await this.applyReasoningFallback(error, reason)) return "reasoning";
+    }
+    const body = request.body as ChatRequest;
+    if (!this.applyParameterFallback(error, body)) return null;
+    const param = findUnsupportedRequestParam(error, this.sentDroppableParams(body));
+    return param === "temperature" ? "temperature" : param === "response_format" ? "response-format" : "output-limit";
+  }
+
+  protected async applyReasoningFallback(error: unknown, fallbackReason: ReasoningFallbackReason): Promise<boolean> {
+    if (this.reasoningFallbackActive || !this.reasoningEffort) return false;
 
     this.reasoningFallbackActive = true;
     this.reasoningFallbackReason = fallbackReason;

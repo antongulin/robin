@@ -4,6 +4,7 @@ import { detectLlmProvider } from "./llm-provider";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { CompletionLengthError, LLMClient, LLMRequestError, ToolsUnsupportedError } from "./llm-client";
+import { createLLMClient } from "./llm-factory";
 import { runAgentReview } from "./agent-review";
 import { isCancellationError, isContextLengthError } from "./llm-retry";
 import { createRepoSnapshot } from "./repo-snapshot";
@@ -349,7 +350,7 @@ async function run(): Promise<void> {
       )
       : "";
 
-    const llm = new LLMClient(
+    const llm = createLLMClient(
       baseUrl,
       apiKey,
       model,

@@ -1,6 +1,6 @@
 /**
- * Provider detection from the configured base URL. Everything speaks the OpenAI
- * chat-completions wire format, but a few hosts need small request-shape tweaks.
+ * Provider detection from the configured base URL. Everything except Anthropic's own API
+ * speaks the OpenAI chat-completions wire format, but a few hosts need small request-shape tweaks.
  */
 export type LlmProvider = "openai" | "anthropic" | "openrouter" | "other";
 
@@ -78,6 +78,18 @@ export function isMistralEndpoint(baseUrl: string): boolean {
     url &&
       url.protocol === "https:" &&
       url.hostname.toLowerCase() === "api.mistral.ai" &&
+      !url.port &&
+      url.pathname === "/v1",
+  );
+}
+
+/** True only for Anthropic's own API (`https://api.anthropic.com/v1`) after normalizing pasted suffixes. */
+export function isAnthropicEndpoint(baseUrl: string): boolean {
+  const url = parseUrl(normalizeLlmBaseUrl(baseUrl));
+  return Boolean(
+    url &&
+      url.protocol === "https:" &&
+      url.hostname.toLowerCase() === "api.anthropic.com" &&
       !url.port &&
       url.pathname === "/v1",
   );
