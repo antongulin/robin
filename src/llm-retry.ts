@@ -477,12 +477,15 @@ export function isRateLimitError(error: unknown): boolean {
   return false;
 }
 
+/** Anthropic reports used-up credit and a spend limit of your own as a 400 that only its text tells apart. */
+const ACCOUNT_LIMIT_TEXT = /credit balance is too low|reached your (?:specified )?(?:workspace )?API usage limits/i;
+
 /**
- * The 401, 402 or 403 with which a provider refuses the account itself, through the same bounded,
- * cycle-safe cause walk: a router stall wrapper hides the native status in `cause`.
+ * The 401, 402, 403 or account-limit 400 with which a provider refuses the account itself, through
+ * the same bounded, cycle-safe cause walk: a router stall wrapper hides the native status in `cause`.
  */
 export function accountRefusalStatus(error: unknown): number | undefined {
-  return causeStatus(error, [401, 402, 403]);
+  return causeStatus(error, [401, 402, 403]) ?? causeStatus(error, [400], ACCOUNT_LIMIT_TEXT);
 }
 
 /** Any 429, including one that names a used-up quota and so is not `isRateLimitError`. */
@@ -490,14 +493,14 @@ export function has429Status(error: unknown): boolean {
   return causeStatus(error, [429]) !== undefined;
 }
 
-function causeStatus(error: unknown, wanted: number[]): number | undefined {
+function causeStatus(error: unknown, wanted: number[], text = /(?:)/): number | undefined {
   const seen = new Set<unknown>();
   let current: unknown = error;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
     if (!current || typeof current !== "object" || seen.has(current)) return undefined;
     seen.add(current);
     const status = Number((current as { status?: unknown }).status);
-    if (wanted.includes(status)) return status;
+    if (wanted.includes(status) && text.test(errorMessage(current))) return status;
     current = (current as { cause?: unknown }).cause;
   }
   return undefined;

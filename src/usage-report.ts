@@ -6,7 +6,7 @@ import * as core from "@actions/core";
 import { buildRobinHeader } from "./brand";
 import type { LlmProvider } from "./llm-provider";
 
-const METRICS = ["prompt_tokens", "completion_tokens", "total_tokens", "cached_input_tokens", "reasoning_tokens"] as const;
+const METRICS = ["prompt_tokens", "completion_tokens", "total_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_tokens"] as const;
 type Metric = typeof METRICS[number];
 export type UsageCounts = Partial<Record<Metric, number>>;
 const PHASES = ["single-shot-initial", "agent", "forced-final", "compaction", "diff-only-fallback", "structured-retry", "summary"] as const;
@@ -76,7 +76,7 @@ export function normalizeUsage(value: unknown): UsageCounts {
   const raw = value as Record<string, unknown>;
   const prompt = raw.prompt_tokens_details as Record<string, unknown> | undefined;
   const completion = raw.completion_tokens_details as Record<string, unknown> | undefined;
-  const candidates = [raw.prompt_tokens, raw.completion_tokens, raw.total_tokens, prompt?.cached_tokens, completion?.reasoning_tokens];
+  const candidates = [raw.prompt_tokens, raw.completion_tokens, raw.total_tokens, prompt?.cached_tokens, prompt?.cache_write_tokens, completion?.reasoning_tokens];
   const result: UsageCounts = {};
   METRICS.forEach((key, index) => {
     const count = safeCount(candidates[index]);
@@ -173,7 +173,7 @@ export class UsageLedger {
         stream: sent.stream, sent_model: this.identifier(sent.model),
         sent_effort: { state: sent.effort !== undefined ? "sent" : sent.effortRemoved ? "removed-by-compatibility" :
           this.metadata.requested_effort.state === "configured" ? "not-sent" : this.metadata.requested_effort.state,
-          field: sent.effortField === "reasoning_effort" || sent.effortField === "reasoning" ? sent.effortField : null,
+          field: ["reasoning_effort", "reasoning", "output_config.effort"].includes(sent.effortField ?? "") ? sent.effortField! : null,
           value: this.identifier(sent.effort) },
         sent_output_limit: { field: sent.outputField === "max_tokens" || sent.outputField === "max_completion_tokens" ? sent.outputField : null,
           value: safeCount(sent.output) },
@@ -211,11 +211,13 @@ export class UsageLedger {
 
   captureError(record: UsageAttempt | undefined, error: unknown): void {
     this.observe(() => {
+      // A reply that had started already used its input, whatever error ended it.
+      const started = record !== undefined && record.usage.prompt_tokens.value !== null;
       // SDK-preserved envelope only. Do not inspect or serialize arbitrary error/body fields.
       const envelope = (error as { error?: { usage?: unknown } } | null)?.error;
       if (envelope?.usage !== undefined) this.capture(record, { usage: envelope.usage });
       const status = Number((error as { status?: unknown } | null)?.status);
-      if (record && status >= 400 && status <= 499) this.refused.add(record);
+      if (record && !started && status >= 400 && status <= 499) this.refused.add(record);
     });
   }
 
@@ -319,7 +321,7 @@ export async function publishUsageReport(ledger: UsageLedger): Promise<void> {
       `Reported models (up to 6 groups): ${reportedModels}${r.model_groups_omitted ? "; model details omitted from compact report" : ""}.`,
       `${r.attempts} physical requests; ${r.logical_calls} logical calls.${activity} ${counts}.`,
       `Phases: ${phases}. Outcomes: ${outcomes}.`,
-      "Provider-reported tokens; cached/reasoning are breakdowns, not added to parent counts. Not dollars or plan usage.",
+      "Provider-reported tokens; cached/cache-write/reasoning are breakdowns, not added to parent counts. Not dollars or plan usage.",
       "<details><summary>Aggregate usage JSON</summary><pre>" + escapeHtml(compact) + "</pre></details>", ""].join("\n\n");
     await core.summary.addRaw(summary).write();
   } catch { warn("Actions summary unavailable"); }

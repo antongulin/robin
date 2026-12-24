@@ -4,6 +4,7 @@ import { detectLlmProvider } from "./llm-provider";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { CompletionLengthError, LLMClient, LLMRequestError, ToolsUnsupportedError } from "./llm-client";
+import { createLLMClient } from "./llm-factory";
 import { runAgentReview } from "./agent-review";
 import { isCancellationError, isContextLengthError } from "./llm-retry";
 import { createRepoSnapshot } from "./repo-snapshot";
@@ -372,7 +373,7 @@ async function run(): Promise<void> {
     // Everything that talks to the model, so that a refused account restarts all of it.
     const runModel = async (account: LlmAccount & { reasoningEffort?: string }, leased: boolean) => {
       const effort = effortFor(account.reasoningEffort);
-      const llm = client = new LLMClient(
+      const llm = client = createLLMClient(
         account.baseUrl,
         account.apiKey,
         account.model,

@@ -188,6 +188,7 @@ export async function runAgentReview(options: AgentReviewOptions): Promise<Agent
       message.content = ELIDED_TOOL_RESULT;
       changed = true;
     }
+    if (changed) messages = messages.map(withoutNativeContent);
     return changed;
   };
 
@@ -213,7 +214,7 @@ export async function runAgentReview(options: AgentReviewOptions): Promise<Agent
     let keep: ChatMessage[] = [];
     let summarize: ChatMessage[];
     if (lastAssistant >= 0) {
-      const tail = working.slice(lastAssistant);
+      const tail = working.slice(lastAssistant).map(withoutNativeContent);
       if (serializedJsonBytes({ messages: tail }) <= Math.floor(targetBytes / 4)) {
         keep = tail;
         summarize = working.slice(0, lastAssistant);
@@ -390,7 +391,7 @@ export async function runAgentReview(options: AgentReviewOptions): Promise<Agent
     messages.push({
       role: "assistant",
       content: answer.content,
-      ...(typeof answer.reasoningContent === "string" ? { reasoning_content: answer.reasoningContent } : {}),
+      ...replayFields(answer),
     });
     messages.push({ role: "user", content: FINAL_REPAIR_PROMPT });
     let reply: ChatCompletionResult;
@@ -450,7 +451,7 @@ export async function runAgentReview(options: AgentReviewOptions): Promise<Agent
       return { content: result.content, turns, toolCalls: toolCallCount, compactions };
     }
 
-    messages.push(assistantToolMessage(result.content, calls, result.reasoningContent));
+    messages.push(assistantToolMessage(result, calls));
     let executed = 0;
     for (const [index, call] of calls.entries()) {
       let output: string;
@@ -612,11 +613,27 @@ function textOf(content: unknown): string {
   return "";
 }
 
-function assistantToolMessage(content: string, calls: ToolCall[], reasoningContent?: string): ChatMessage {
+/** Private provider data that goes back unchanged on its own assistant message. */
+function replayFields(result: ChatCompletionResult) {
+  return {
+    ...(typeof result.reasoningContent === "string" ? { reasoning_content: result.reasoningContent } : {}),
+    ...(result.nativeContent ? { native_content: result.nativeContent } : {}),
+  };
+}
+
+/** Native content is bound to the history that produced it, so an edited history goes back as text and calls. */
+function withoutNativeContent(message: ChatMessage): ChatMessage {
+  if (message.role !== "assistant" || !message.native_content) return message;
+  const rest = { ...message };
+  delete rest.native_content;
+  return rest;
+}
+
+function assistantToolMessage(result: ChatCompletionResult, calls: ToolCall[]): ChatMessage {
   return {
     role: "assistant",
-    content: content || null,
-    ...(typeof reasoningContent === "string" ? { reasoning_content: reasoningContent } : {}),
+    content: result.content || null,
+    ...replayFields(result),
     tool_calls: calls.map((call) => ({
       id: call.id,
       type: "function" as const,

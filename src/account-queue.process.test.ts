@@ -488,3 +488,25 @@ test.each<[string, Record<string, string>]>([
   expect(result.calls.filter((call) => call.server !== "github")).toHaveLength(0);
   expect(result.comments.at(-1)).toContain("the complete filtered diff is");
 });
+
+test("a 400 that says the credit is used up moves the review to the next account", async () => {
+  const message = "Your credit balance is too low to access the Anthropic API.";
+  const result = await run({
+    lease: leaseAThenB,
+    model: (account) => account === "a" ? { status: 400, body: { error: { message, type: "invalid_request_error" } } } : completion(CLEAN_REVIEW),
+  });
+
+  expect(result.code).toBe(0);
+  expect(result.outcomes).toEqual([["a", "refused", 400], ["b", "completed", null]]);
+  expect(result.modelCalls("a")).toHaveLength(1);
+});
+
+test("in agent mode a refused account is not tried again with a diff-only review", async () => {
+  const result = await run({ inputs: { "agent-mode": "auto" }, lease: leaseAThenB, model: () => failure(401) });
+
+  expect(result.code).toBe(1);
+  expect(result.outcomes).toEqual([["a", "refused", 401], ["b", "refused", 401]]);
+  expect(result.log).not.toContain("running single-shot diff review instead");
+  expect(result.comments.at(-1)).toContain("Provider authentication failed (HTTP 401)");
+  expect(result.comments.join("\n")).not.toContain("diff-only");
+});
