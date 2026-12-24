@@ -1,12 +1,14 @@
 jest.mock("@actions/core", () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() }));
 
 import * as core from "@actions/core";
+import { OpenAI } from "openai";
 import { LLMClient, LLMRequestError } from "./llm-client";
 import { LlmRequestCancelledError } from "./llm-retry";
+import { UsageLedger } from "./usage-report";
 
-function setup(leased = true, model = "test-model") {
+function setup(leased = true, model = "test-model", usage?: UsageLedger) {
   const client = new LLMClient("https://provider.invalid/v1", "test-key", model, undefined, undefined, undefined,
-    undefined, undefined, undefined, undefined, undefined, leased);
+    undefined, undefined, undefined, usage, undefined, leased);
   const create = jest.fn();
   (client as unknown as { client: unknown }).client = { chat: { completions: { create } } };
   return { client, create };
@@ -138,4 +140,57 @@ test("AQ16 a used-up quota keeps today's short schedule, then counts as refused"
   expect(create).toHaveBeenCalledTimes(3);
   expect(waits()).toEqual([2, 4]);
   expect(client.refusedStatus).toBe(429);
+});
+
+const tokens = { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 40 } };
+const countedSuccess = { ...success, usage: tokens };
+const exact = { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 };
+const unknown = { input_tokens: null, cached_input_tokens: null, output_tokens: null };
+
+test.each([
+  ["a 429, then a good answer", () => providerError(429), true, { requests: 2, ...exact }],
+  ["a timeout, then a good answer", () => new OpenAI.APIConnectionTimeoutError(), true, { requests: 2, ...unknown }],
+  ["only 429 answers", () => providerError(429), false, { requests: 6, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 }],
+  ["a 500, then a good answer", () => providerError(500), true, { requests: 2, ...unknown }],
+])("AQ36 only a request that may have used tokens makes a count unknown: %s", async (_name, failure, recovers, totals) => {
+  const usage = new UsageLedger();
+  const { client, create } = setup(true, "test-model", usage);
+  create.mockImplementation(async () => { throw failure(); });
+  if (recovers) create.mockImplementationOnce(async () => { throw failure(); }).mockResolvedValue(countedSuccess);
+
+  await settle(client);
+
+  expect(usage.totalsSince(0)).toEqual(totals);
+});
+
+test("AQ36 the usage report itself still counts a refused request as unknown", async () => {
+  const usage = new UsageLedger();
+  const { client, create } = setup(true, "test-model", usage);
+  create.mockRejectedValueOnce(providerError(429)).mockResolvedValue(countedSuccess);
+
+  await settle(client);
+  usage.totalsSince(0);
+
+  const { full } = usage.report();
+  expect(full.attempts).toBe(2);
+  expect(full.ledger.map((row) => [row.outcome, row.usage.prompt_tokens])).toEqual([
+    ["error", { value: null, final: false, conflict: false }],
+    ["accepted", { value: 100, final: true, conflict: false }],
+  ]);
+  expect(full.metrics.prompt_tokens).toEqual({ observed_sum: 100, observed_attempts: 1, final_attempts: 1,
+    unknown_attempts: 1, nonfinal_attempts: 0, complete: false, overflow: false });
+});
+
+test("AQ36 a 429 before the first chunk of a stream costs nothing", async () => {
+  const usage = new UsageLedger();
+  const { client, create } = setup(true, "openrouter/free", usage);
+  create.mockRejectedValueOnce(providerError(429)).mockResolvedValue({
+    [Symbol.asyncIterator]: async function* () {
+      yield { model: "vendor/model", choices: [{ delta: { content: "review" }, finish_reason: "stop" }], usage: tokens };
+    },
+  });
+
+  await expect(settle(client)).resolves.toMatchObject({ content: "review" });
+
+  expect(usage.totalsSince(0)).toEqual({ requests: 2, ...exact });
 });

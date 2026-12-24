@@ -126,19 +126,23 @@ class AccountQueue {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
         try {
-            const send = () => this.send("lease", body, controller.signal);
-            let response = await send().catch((error) => {
+            // One try includes reading a 200: a connection that breaks there is a network error too.
+            const ask = async () => {
+                const answer = await this.send("lease", body, controller.signal);
+                return { status: answer.status, text: answer.status === 200 ? await answer.text() : "" };
+            };
+            let response = await ask().catch((error) => {
                 if (controller.signal.aborted)
                     throw error;
                 return undefined;
             });
             if (!response || response.status >= 500)
-                response = await send();
+                response = await ask();
             if (response.status === 204)
                 return noLease("no account is free", core.info);
             if (response.status !== 200)
                 return noLease(`HTTP ${response.status}`);
-            const lease = this.readLease(await response.text());
+            const lease = this.readLease(response.text);
             if (!lease)
                 return noLease("the answer did not match the protocol");
             this.active = { id: lease.id, receivedAt: Date.now(), attemptsBefore: this.usage.attemptCount };
@@ -1811,6 +1815,8 @@ class LLMClient {
     droppedParams = [];
     /** Set once a leased account is refused; every later call repeats it without a request. */
     refusal;
+    /** Start of a leased account's 429 streak. It outlives a call, which a caller's deadline can cut short. */
+    first429At;
     constructor(baseUrl, apiKey, model, maxOutputTokens, timeoutMs = config_1.DEFAULT_LLM_TIMEOUT_MS, maxAttempts = config_1.DEFAULT_LLM_COMPLETION_ATTEMPTS, temperature = config_1.DEFAULT_LLM_TEMPERATURE, onProgress, reasoningEffort, usageLedger, estimatedRequestTokenBudget = "off", leasedAccount = false) {
         this.usageLedger = usageLedger;
         this.estimatedRequestTokenBudget = estimatedRequestTokenBudget;
@@ -1983,8 +1989,7 @@ class LLMClient {
         // stops at `attemptLimit`.
         const attemptCeiling = Math.max(this.maxAttempts, this.rateLimitAttempts);
         let attemptsMade = 0;
-        let first429At;
-        const timeLeftOn429 = () => first429At + config_1.LEASED_RATE_LIMIT_MAX_MS - Date.now();
+        const timeLeftOn429 = () => this.first429At + config_1.LEASED_RATE_LIMIT_MAX_MS - Date.now();
         for (let attempt = 1; attempt <= attemptCeiling; attempt++) {
             attemptsMade = attempt;
             (0, llm_retry_1.throwIfAborted)(options.signal);
@@ -2004,6 +2009,7 @@ class LLMClient {
                 }, config_1.LLM_WAIT_LOG_INTERVAL_MS);
                 waitTimer.unref?.();
                 const result = await this.performRequest(messages, { ...options, jsonResponseMode: useJson }, logicalCall, attempt, trigger);
+                this.first429At = undefined;
                 // An aborted caller discards any late result: cancellation is terminal, never a success.
                 (0, llm_retry_1.throwIfAborted)(options.signal);
                 if (result.finishReason === "length") {
@@ -2022,12 +2028,13 @@ class LLMClient {
                 // The last error is deliberately kept: a retriable failure followed by empty replies still
                 // reports that provider failure, exactly as before the rate-limit schedule existed.
                 attemptLimit = this.maxAttempts;
-                first429At = undefined;
             }
             catch (error) {
                 // Cancellation is terminal: no retry, no compatibility step, no stall reclassification.
                 if (options.signal?.aborted || (0, llm_retry_1.isCancellationError)(error))
                     throw new llm_retry_1.LlmRequestCancelledError();
+                const limited = this.leasedAccount && (0, llm_retry_1.has429Status)(error);
+                this.first429At = limited ? this.first429At ?? Date.now() : undefined;
                 if (error instanceof CompletionLengthError || error instanceof request_budget_1.EstimatedRequestBudgetError)
                     throw error;
                 trigger = "outer-error-retry";
@@ -2046,8 +2053,6 @@ class LLMClient {
                 core.warning(`LLM attempt ${attempt}/${attemptLimit} failed: ${providerFailureSummary(error)}`);
                 attemptLimit = rateLimited ? this.rateLimitAttempts : this.maxAttempts;
                 const refused = this.leasedAccount ? (0, llm_retry_1.accountRefusalStatus)(error) : undefined;
-                const limited = this.leasedAccount && (0, llm_retry_1.has429Status)(error);
-                first429At = limited ? first429At ?? Date.now() : undefined;
                 if (refused !== undefined || (limited && timeLeftOn429() <= 0) ||
                     !(0, llm_retry_1.isRetriableLlmError)(error, this.retryContext()) || attempt >= attemptLimit) {
                     const attempts = `${attempt} attempt${attempt === 1 ? "" : "s"}`;
@@ -2070,7 +2075,7 @@ class LLMClient {
             let waitMs = rateLimited
                 ? (0, llm_retry_1.computeRateLimitRetryDelayMs)(attempt, (0, llm_retry_1.parseRetryAfterMs)(lastError))
                 : (0, llm_retry_1.computeRetryDelayMs)(attempt, this.retryContext());
-            if (first429At !== undefined)
+            if (this.first429At !== undefined)
                 waitMs = Math.min(waitMs, timeLeftOn429());
             const reason = lastError === undefined ? "empty response" : providerFailureSummary(lastError);
             core.info(`Retrying LLM request in ${waitMs} ms (attempt ${attempt + 1}/${attemptLimit})...`);
@@ -6194,6 +6199,8 @@ function normalizeUsage(value) {
 class UsageLedger {
     invocationId = (0, node_crypto_1.randomUUID)();
     attempts = [];
+    /** Attempts refused with a 4xx. Kept beside the rows, so the report itself does not change. */
+    refused = new Set();
     logicalCalls = 0;
     coverageLost = false;
     agentActivity = null;
@@ -6209,12 +6216,16 @@ class UsageLedger {
     addSecret(value) { if (value)
         this.secrets.push(value); }
     get attemptCount() { return this.attempts.length; }
-    /** Counts for the attempts after the first `start`. A sum that does not cover every one of them is null, never partial. */
+    /**
+     * Counts for the attempts after the first `start`. A refused attempt used no tokens. A sum that
+     * misses the count of any other attempt is null, never partial.
+     */
     totalsSince(start) {
         return this.observe(() => {
-            const { attempts, metrics } = this.aggregate(this.attempts.slice(start));
-            const whole = ({ complete, observed_sum }) => complete ? observed_sum : null;
-            return { requests: attempts, input_tokens: whole(metrics.prompt_tokens),
+            const attempts = this.attempts.slice(start);
+            const { metrics } = this.aggregate(attempts.filter(attempt => !this.refused.has(attempt)));
+            const whole = ({ complete, observed_sum }) => complete ? observed_sum ?? 0 : null;
+            return { requests: attempts.length, input_tokens: whole(metrics.prompt_tokens),
                 cached_input_tokens: whole(metrics.cached_input_tokens), output_tokens: whole(metrics.completion_tokens) };
         }) ?? { requests: null, input_tokens: null, cached_input_tokens: null, output_tokens: null };
     }
@@ -6322,6 +6333,9 @@ class UsageLedger {
             const envelope = error?.error;
             if (envelope?.usage !== undefined)
                 this.capture(record, { usage: envelope.usage });
+            const status = Number(error?.status);
+            if (record && status >= 400 && status <= 499)
+                this.refused.add(record);
         });
     }
     received(record) {

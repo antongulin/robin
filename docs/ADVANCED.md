@@ -657,7 +657,7 @@ most 10 seconds in all, counting both tries and reading the body. A retry repeat
 | `outcome` | `completed`, `failed`, `cancelled` or `refused` (below) |
 | `http_status` | With `refused`, the status that refused the account. With `failed`, the provider's HTTP status when there is one. Otherwise `null` |
 | `usage.requests` | LLM request attempts on this lease; `0` when none was sent |
-| `usage.input_tokens`, `usage.cached_input_tokens`, `usage.output_tokens` | Sums of what the provider reported for those attempts. Each is `null` when no request was sent, or when any request on the lease came back without that count or with one that is not final (a cut stream), so a sum is never partial. `input_tokens` is all input, cache reads and cache writes included, and `cached_input_tokens` is a part of it |
+| `usage.input_tokens`, `usage.cached_input_tokens`, `usage.output_tokens` | Sums of what the provider reported for those attempts. A request the provider refused with a 4xx status, a 429 included, counts as 0 tokens, so all three are `0` when no request was sent or every one was refused. A count is `null` only when a request may have used tokens without reporting them: a timeout, a broken stream, a 5xx, a network error, an aborted request, or an answer without that count. A sum is never partial. `input_tokens` is all input, cache reads and cache writes included, and `cached_input_tokens` is a part of it |
 | `usage.duration_ms` | Time since Robin received the lease |
 
 | Outcome | When |

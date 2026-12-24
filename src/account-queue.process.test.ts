@@ -299,7 +299,7 @@ test("AQ20 a job cancelled during the ask reports the lease and starts no model 
 
   expect(result.code).toBe(143);
   expect(result.outcomes).toEqual([["a", "cancelled", null]]);
-  expect(result.releases[0].json.usage).toMatchObject({ requests: 0, input_tokens: null, cached_input_tokens: null, output_tokens: null });
+  expect(result.releases[0].json.usage).toMatchObject({ requests: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 });
   expect(result.calls.filter((call) => call.server === "model")).toHaveLength(0);
 });
 

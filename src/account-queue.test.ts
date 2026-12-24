@@ -340,7 +340,7 @@ test("AQ10 cancel waits for a lease being granted and reports it as cancelled", 
   expect(cancelled.done).toBe(true);
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(sent(1).json).toMatchObject({ outcome: "cancelled", http_status: null,
-    usage: { requests: 0, input_tokens: null, cached_input_tokens: null, output_tokens: null } });
+    usage: { requests: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 } });
 });
 
 test("AQ10 cancel gives an ask that never answers 3 s and reports nothing", async () => {
