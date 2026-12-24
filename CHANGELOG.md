@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.14.0](https://github.com/antongulin/robin/compare/v2.13.7...v2.14.0) (2026-12-24)
+
+
+### Features
+
+* **action:** let an account queue pick the LLM account for a review ([#167](https://github.com/antongulin/robin/issues/167)) ([d0fa009](https://github.com/antongulin/robin/commit/d0fa00915ef063e72dddc34379e998b64448858c)), closes [#163](https://github.com/antongulin/robin/issues/163)
+* **llm:** review with GPT-6 through OpenAI's Responses API ([#172](https://github.com/antongulin/robin/issues/172)) ([83b7359](https://github.com/antongulin/robin/commit/83b73594ce948eef6563cc0cd96ed76f0c720a2d)), closes [#165](https://github.com/antongulin/robin/issues/165)
+* **llm:** talk to Claude through Anthropic's Messages API ([#166](https://github.com/antongulin/robin/issues/166)) ([02bdb75](https://github.com/antongulin/robin/commit/02bdb756590580d940fe55e575ac5b35275995e9)), closes [#164](https://github.com/antongulin/robin/issues/164)
+
+
+### Bug Fixes
+
+* **llm:** keep the agent review when the provider rejects tool_choice "none" ([#174](https://github.com/antongulin/robin/issues/174)) ([9867d1d](https://github.com/antongulin/robin/commit/9867d1dfbf7e13522dd337bed249433418d00719)), closes [#173](https://github.com/antongulin/robin/issues/173)
+* **llm:** send OpenCode's pay-as-you-go address its native effort field ([#170](https://github.com/antongulin/robin/issues/170)) ([06b54b7](https://github.com/antongulin/robin/commit/06b54b768b6c31e99e2b4fa40c9f3226c3bb5ef0))
+
+
+### Documentation
+
+* **advanced:** list OpenCode's pay-as-you-go address ([6d4b4d5](https://github.com/antongulin/robin/commit/6d4b4d50d8f85cfb51100ddbfd8267aa37bbb763))
+
 ## [2.13.7](https://github.com/antongulin/robin/compare/v2.13.6...v2.13.7) (2026-12-22)
 
 
