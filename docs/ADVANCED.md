@@ -1011,6 +1011,7 @@ for the hosts below. Self-hosted and proxy URLs are passed through unchanged.
 | Anthropic (Claude) | `https://api.anthropic.com/v1` | Uses Anthropic's own [Messages API](https://platform.claude.com/docs/en/api/messages) with your regular Anthropic API key (`LLM_API_KEY`). `https://api.anthropic.com` without `/v1` is accepted. See [Claude through the Messages API](#claude-through-the-messages-api) |
 | OpenRouter | `https://openrouter.ai/api/v1` | `reasoning-effort` uses the OpenRouter `reasoning: { effort, exclude }` object; router models get stall detection and provider fallbacks |
 | OpenCode Go | `https://opencode.ai/zen/go/v1` | Keep your existing `LLM_API_KEY` and provider settings; Robin supplies the required User-Agent and one UUID `x-opencode-session` per client run, reusing it across retries and turns. This is automatic only for the official Go endpoint. Configured effort uses top-level `reasoning_effort`; rejections surface without dropping it. See [OpenCode Go](https://opencode.ai/docs/go/#where-can-i-use-it) |
+| OpenCode (pay-as-you-go) | `https://opencode.ai/zen/v1` | Configured effort uses top-level `reasoning_effort`; a rejected effort falls back once without it |
 | Mistral | `https://api.mistral.ai/v1` | Configured reasoning effort uses top-level `reasoning_effort`. Rejected values fall back once without it. For example, `deepseek-v4-1-flash-1017` accepted `none`, `low`, `high`, `xhigh`, and `max`, but rejected `medium` on 2026-11-22. Text parts supply the reply; thinking parts are never published. Tool-calling turns may receive no reasoning. |
 | Anything else (Groq, Ollama, vLLM, gateways) | provider URL | Default request shape; unsupported parameters are recovered as described below |
 
@@ -1134,8 +1135,10 @@ The request shape depends on `LLM_BASE_URL`:
 - Official `https://opencode.ai/zen/go/v1` endpoint (including normalized trailing slashes
   and `/chat/completions` suffixes): top-level `reasoning_effort: "<value>"`, with no nested
   `reasoning` object. Robin retains any configured effort across retries. If Go rejects it,
-  the error surfaces instead of retrying without effort. Main Zen, other hosts, HTTP URLs,
+  the error surfaces instead of retrying without effort. Other hosts, HTTP URLs,
   and nondefault ports use the generic shape below.
+- OpenCode's pay-as-you-go endpoint `https://opencode.ai/zen/v1`: top-level
+  `reasoning_effort: "<value>"` too. A rejected effort falls back once, as described below.
 - Official `https://api.anthropic.com/v1` endpoint: Claude's own `output_config: { effort: "<value>" }`.
   Other Anthropic hosts and paths get nothing, because the OpenAI-compatible endpoint ignores it.
 - Everything else: OpenRouter-style `reasoning: { effort: "<value>", exclude: true }` —

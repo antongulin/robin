@@ -2039,6 +2039,7 @@ class LLMClient {
     model;
     provider;
     openCodeGo;
+    openCodeZen;
     mistral;
     maxOutputTokens;
     maxAttempts;
@@ -2077,6 +2078,7 @@ class LLMClient {
         const normalizedBaseUrl = (0, llm_provider_1.normalizeLlmBaseUrl)(baseUrl);
         this.provider = (0, llm_provider_1.detectLlmProvider)(normalizedBaseUrl);
         this.openCodeGo = (0, llm_provider_1.isOpenCodeGoEndpoint)(normalizedBaseUrl);
+        this.openCodeZen = (0, llm_provider_1.isOpenCodeZenEndpoint)(normalizedBaseUrl);
         this.mistral = (0, llm_provider_1.isMistralEndpoint)(normalizedBaseUrl);
         if (normalizedBaseUrl !== baseUrl.trim()) {
             core.info(`Normalized LLM base URL: ${baseUrl} -> ${normalizedBaseUrl}`);
@@ -2610,7 +2612,7 @@ class LLMClient {
                     : { type: "json_object" };
         }
         if (this.reasoningEffort && !this.reasoningFallbackActive) {
-            if (this.provider === "openai" || this.openCodeGo || this.mistral) {
+            if (this.provider === "openai" || this.openCodeGo || this.openCodeZen || this.mistral) {
                 // These endpoints use the native top-level field.
                 request.reasoning_effort = this.reasoningEffort;
             }
@@ -2699,6 +2701,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.detectLlmProvider = detectLlmProvider;
 exports.normalizeLlmBaseUrl = normalizeLlmBaseUrl;
 exports.isOpenCodeGoEndpoint = isOpenCodeGoEndpoint;
+exports.isOpenCodeZenEndpoint = isOpenCodeZenEndpoint;
 exports.isMistralEndpoint = isMistralEndpoint;
 exports.isAnthropicEndpoint = isAnthropicEndpoint;
 exports.normalizeMistralErrorBody = normalizeMistralErrorBody;
@@ -2764,6 +2767,15 @@ function isOpenCodeGoEndpoint(baseUrl) {
         url.hostname.toLowerCase() === "opencode.ai" &&
         !url.port &&
         url.pathname === "/zen/go/v1");
+}
+/** True only for OpenCode's pay-as-you-go API endpoint (`https://opencode.ai/zen/v1`) after normalizing pasted suffixes. */
+function isOpenCodeZenEndpoint(baseUrl) {
+    const url = parseUrl(normalizeLlmBaseUrl(baseUrl));
+    return Boolean(url &&
+        url.protocol === "https:" &&
+        url.hostname.toLowerCase() === "opencode.ai" &&
+        !url.port &&
+        url.pathname === "/zen/v1");
 }
 /** True only for the official Mistral API endpoint (`https://api.mistral.ai/v1`) after normalizing pasted suffixes. */
 function isMistralEndpoint(baseUrl) {
@@ -2922,6 +2934,8 @@ const EXPLICIT_UNSUPPORTED_PARAMETER_PHRASES = [
     /\b(?:reasoning|effort|exclude)(?:[\w.-]*)\s+(?:is|are|was|were)\s+(?:not\s+supported|unsupported)\b/i,
     /\b(?:reasoning|effort|exclude)(?:[_-][\w.-]*)?\b\s+(?:is|are|was|were)\s+not\s+one\s+of\s+(?:the\s+)?(?:supported|allowed|known|recognized|recognised)\s+(?:parameters?|arguments?|fields?|properties|options?|inputs?|features?)\b/i,
     /\b(?:reasoning(?:[_-]?(?:effort|exclude))?|reasoning\s+(?:controls?|parameters?|fields?)|effort|exclude)\b\s+(?:(?:is|are|was|were|has\s+been|have\s+been)\s+)?(?:rejected|refused)\b/i,
+    // OpenCode names the field it cannot pass on: "reasoning: cannot be represented by openai-responses; …".
+    /\b(?:reasoning|effort|exclude)(?:[_-][\w.-]*)?\s*:?\s+cannot\s+be\s+represented\b/i,
 ];
 /** Provider phrases meaning the extra parameter itself is unknown, not that its value is bad. */
 const UNSUPPORTED_PARAMETER_PHRASES = [
