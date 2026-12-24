@@ -621,10 +621,14 @@ To grant a lease, answer `200`:
 | `expires_at` | A date and time, for example ISO 8601. Robin checks that it parses and does not use it |
 | `reasoning_effort` | Optional. Up to 64 characters, no control characters. Used instead of the configured [`reasoning-effort`](#reasoning-effort-provider-dependent) while this lease runs, with the same values and the same handling of a level the provider rejects. Missing or empty keeps the configured effort |
 
-`base_url`, `api_key` and `model` replace `llm-base-url`, `llm-api-key` and `model` for the whole review.
-Robin treats them like the inputs, including provider detection from the base URL. Apart from an
-optional `reasoning_effort`, all other settings stay. The run log shows the leased base URL, the account name and the model, and the
-pull request comment shows the model. None of these are masked.
+`base_url`, `api_key` and `model` replace `llm-base-url`, `llm-api-key` and `model` for the
+whole review. Robin treats them like the inputs, including provider detection from the base
+URL. Apart from an optional `reasoning_effort`, all other settings stay.
+
+The run log shows the account name, the model and any leased effort, and it can show the
+leased base URL. The pull request comment shows the model. None of these are masked. GitHub
+also prints the inputs of an action in the run log, so expect the address of your service to
+be visible there.
 
 | Answer | What Robin does |
 | --- | --- |
