@@ -690,7 +690,7 @@ and when the job is cancelled. Some leases get no report, so let leases expire:
 A leased account counts as refused when it answers `401`, `402` or `403`. Robin stops that
 call at once. It also counts as refused when a call ends on a `429`:
 
-- after 2 minutes of `429` answers in a row (waits follow the
+- after 2 minutes of `429` answers in a row, counted across the review's calls (waits follow the
   [rate-limit schedule](#review-timing), cut off at that limit);
 - after Robin's short retries, when the `429` names a used-up quota such as
   `insufficient_quota`;

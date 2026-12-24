@@ -2,6 +2,7 @@ jest.mock("@actions/core", () => ({ info: jest.fn(), warning: jest.fn(), error: 
 
 import * as core from "@actions/core";
 import { LLMClient, LLMRequestError } from "./llm-client";
+import { LlmRequestCancelledError } from "./llm-retry";
 
 function setup(leased = true, model = "test-model") {
   const client = new LLMClient("https://provider.invalid/v1", "test-key", model, undefined, undefined, undefined,
@@ -17,8 +18,8 @@ const retryAfter60 = () => providerError(429, {}, { "retry-after": "60" });
 const success = { model: "test-model", choices: [{ message: { content: "review" }, finish_reason: "stop" }] };
 
 /** Runs one call to its end under fake timers and returns its result or error. */
-async function settle(client: LLMClient): Promise<unknown> {
-  const pending = client.chatCompletion("system", "user").catch((error: unknown) => error);
+async function settle(client: LLMClient, signal?: AbortSignal): Promise<unknown> {
+  const pending = client.chatCompletion("system", "user", false, undefined, { signal }).catch((error: unknown) => error);
   await jest.runAllTimersAsync();
   return pending;
 }
@@ -91,6 +92,28 @@ test("AQ15 any other result restarts the 2 minutes", async () => {
 
   expect(waits()).toEqual([60, 4, 60, 60]);
   expect(client.refusedStatus).toBeUndefined();
+});
+
+test.each([
+  ["nothing in between", false, 120_000],
+  ["a good answer in between", true, 180_000],
+])("AQ37 a 429 streak carries over to the next call: %s", async (_name, answered, refusedAt) => {
+  const { client, create } = setup();
+  create.mockImplementation(async () => { throw providerError(429); });
+  const started = Date.now();
+  const deadline = new AbortController();
+  setTimeout(() => deadline.abort(), 60_000);
+
+  await expect(settle(client, deadline.signal)).resolves.toBeInstanceOf(LlmRequestCancelledError);
+  expect(client.refusedStatus).toBeUndefined();
+  if (answered) {
+    create.mockResolvedValueOnce(success);
+    await expect(settle(client)).resolves.toMatchObject({ content: "review" });
+  }
+  await expect(settle(client)).resolves.toBeInstanceOf(LLMRequestError);
+
+  expect(Date.now() - started).toBe(refusedAt);
+  expect(client.refusedStatus).toBe(429);
 });
 
 test("AQ15 429s that use up the attempts before 2 minutes are a refusal too", async () => {

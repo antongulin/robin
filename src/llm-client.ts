@@ -257,6 +257,8 @@ export class LLMClient {
   private droppedParams: DroppableRequestParam[] = [];
   /** Set once a leased account is refused; every later call repeats it without a request. */
   private refusal?: { status: number; error: LLMRequestError };
+  /** Start of a leased account's 429 streak. It outlives a call, which a caller's deadline can cut short. */
+  private first429At?: number;
 
   constructor(
     baseUrl: string,
@@ -480,8 +482,7 @@ export class LLMClient {
     // stops at `attemptLimit`.
     const attemptCeiling = Math.max(this.maxAttempts, this.rateLimitAttempts);
     let attemptsMade = 0;
-    let first429At: number | undefined;
-    const timeLeftOn429 = () => first429At! + LEASED_RATE_LIMIT_MAX_MS - Date.now();
+    const timeLeftOn429 = () => this.first429At! + LEASED_RATE_LIMIT_MAX_MS - Date.now();
 
     for (let attempt = 1; attempt <= attemptCeiling; attempt++) {
       attemptsMade = attempt;
@@ -505,6 +506,7 @@ export class LLMClient {
         }, LLM_WAIT_LOG_INTERVAL_MS);
         waitTimer.unref?.();
         const result = await this.performRequest(messages, { ...options, jsonResponseMode: useJson }, logicalCall, attempt, trigger);
+        this.first429At = undefined;
         // An aborted caller discards any late result: cancellation is terminal, never a success.
         throwIfAborted(options.signal);
 
@@ -527,10 +529,11 @@ export class LLMClient {
         // The last error is deliberately kept: a retriable failure followed by empty replies still
         // reports that provider failure, exactly as before the rate-limit schedule existed.
         attemptLimit = this.maxAttempts;
-        first429At = undefined;
       } catch (error) {
         // Cancellation is terminal: no retry, no compatibility step, no stall reclassification.
         if (options.signal?.aborted || isCancellationError(error)) throw new LlmRequestCancelledError();
+        const limited = this.leasedAccount && has429Status(error);
+        this.first429At = limited ? this.first429At ?? Date.now() : undefined;
         if (error instanceof CompletionLengthError || error instanceof EstimatedRequestBudgetError) throw error;
         trigger = "outer-error-retry";
         lastError = error;
@@ -550,8 +553,6 @@ export class LLMClient {
         core.warning(`LLM attempt ${attempt}/${attemptLimit} failed: ${providerFailureSummary(error)}`);
         attemptLimit = rateLimited ? this.rateLimitAttempts : this.maxAttempts;
         const refused = this.leasedAccount ? accountRefusalStatus(error) : undefined;
-        const limited = this.leasedAccount && has429Status(error);
-        first429At = limited ? first429At ?? Date.now() : undefined;
 
         if (refused !== undefined || (limited && timeLeftOn429() <= 0) ||
           !isRetriableLlmError(error, this.retryContext()) || attempt >= attemptLimit) {
@@ -573,7 +574,7 @@ export class LLMClient {
       let waitMs = rateLimited
         ? computeRateLimitRetryDelayMs(attempt, parseRetryAfterMs(lastError))
         : computeRetryDelayMs(attempt, this.retryContext());
-      if (first429At !== undefined) waitMs = Math.min(waitMs, timeLeftOn429());
+      if (this.first429At !== undefined) waitMs = Math.min(waitMs, timeLeftOn429());
       const reason = lastError === undefined ? "empty response" : providerFailureSummary(lastError);
       core.info(`Retrying LLM request in ${waitMs} ms (attempt ${attempt + 1}/${attemptLimit})...`);
       await this.progress(
