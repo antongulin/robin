@@ -1,11 +1,12 @@
 /**
- * Provider detection from the configured base URL. Everything except Anthropic's own API
- * speaks the OpenAI chat-completions wire format, but a few hosts need small request-shape tweaks.
+ * Provider detection from the configured base URL. Everything except Anthropic's own API and OpenAI's
+ * newest models speaks the OpenAI chat-completions wire format, but a few hosts need small request-shape tweaks.
  */
 export type LlmProvider = "openai" | "anthropic" | "openrouter" | "other";
 
 const OPENAI_CHAT_SUFFIX = /\/chat\/completions\/?$/i;
 const ANTHROPIC_MESSAGES_SUFFIX = /\/messages\/?$/i;
+const OPENAI_RESPONSES_SUFFIX = /\/responses\/?$/i;
 
 function parseUrl(baseUrl: string): URL | undefined {
   try {
@@ -46,6 +47,8 @@ export function normalizeLlmBaseUrl(baseUrl: string): string {
   const provider = detectLlmProvider(trimmed);
   if (provider === "anthropic") {
     path = path.replace(ANTHROPIC_MESSAGES_SUFFIX, "");
+  } else if (provider === "openai") {
+    path = path.replace(OPENAI_RESPONSES_SUFFIX, "");
   }
   path = path.replace(/\/+$/, "");
 
@@ -105,6 +108,23 @@ export function isAnthropicEndpoint(baseUrl: string): boolean {
       !url.port &&
       url.pathname === "/v1",
   );
+}
+
+/** True only for OpenAI's own API (`https://api.openai.com/v1`) or one of its regional hosts, such as `eu.api.openai.com`. */
+export function isOpenAIEndpoint(baseUrl: string): boolean {
+  const url = parseUrl(normalizeLlmBaseUrl(baseUrl));
+  return Boolean(
+    url &&
+      url.protocol === "https:" &&
+      hostMatches(url.hostname.toLowerCase(), "api.openai.com") &&
+      !url.port &&
+      url.pathname === "/v1",
+  );
+}
+
+/** GPT-6 and later take function tools with reasoning only in the Responses API, not in Chat Completions. */
+export function needsResponsesApi(model: string): boolean {
+  return Number(/^gpt-(\d+)(?:[.-]|$)/i.exec(model.trim())?.[1]) >= 6;
 }
 
 /** Adapt Mistral's validation errors to the SDK's error envelope. */

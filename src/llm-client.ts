@@ -255,7 +255,7 @@ export interface ProviderRequest {
 type TokenLimitParam = "max_tokens" | "max_completion_tokens";
 
 export class LLMClient {
-  private client: OpenAI;
+  protected client: OpenAI;
   protected model: string;
   private provider: LlmProvider;
   private openCodeGo: boolean;

@@ -74,7 +74,7 @@ when needed. Published context sizes and supported output caps can differ from t
 capacity your deployment makes available.
 
 When you set a positive safe integer, the `utf8-json-div3-v1` heuristic uses the
-complete final Chat Completions JSON body serialized by the installed SDK (two-space
+complete final JSON request body serialized by the installed SDK (two-space
 indentation):
 
 - Estimated input = `ceil(UTF-8 bytes / 3)`, including stream mode, annotated diff,
@@ -695,7 +695,7 @@ Robin stops that call at once. It also counts as refused when a call ends on a `
 - after 2 minutes of `429` answers in a row, counted across the review's calls (waits follow the
   [rate-limit schedule](#review-timing), cut off at that limit);
 - after Robin's short retries, when the `429` names a used-up quota such as
-  `insufficient_quota`;
+  `insufficient_quota` or `credit_balance_exhausted`;
 - or when Robin's attempts run out first.
 
 Robin then reports `refused`, asks once more with that lease in `exclude`, and starts the
@@ -796,7 +796,8 @@ Robin does not invent absent totals or reconcile provider inconsistencies. Cache
 input, cache writes and reasoning are breakdowns (subsets of prompt and completion in
 OpenAI's contract); Robin never adds them again. Claude reports uncached input, cache reads
 and cache writes apart; for Claude, Robin adds them up in `prompt_tokens`, shows reads as
-`cached_input_tokens` and writes as `cache_write_input_tokens`. Most other providers do not
+`cached_input_tokens` and writes as `cache_write_input_tokens`. OpenAI reports cache writes for
+GPT-6 as a part of all input. Most other providers do not
 report cache writes, so that metric stays unknown there. Compatible providers may define these
 fields differently. Totals do not establish dollars, OpenCode Go plan percentages,
 account-level attribution or review quality, and enforce no token budget.
@@ -856,7 +857,9 @@ own bounded schedule: up to six total attempts, waiting 5, 10, 20, 40 and then 6
 A provider `Retry-After` header (seconds or an HTTP-date) can only lengthen a wait: the
 client waits for whichever is longer, the scheduled delay or the clamped hint, and never
 more than 60 seconds. A 429 whose provider `code` or `type` names a permanent condition
-(`insufficient_quota`, `billing_hard_limit_reached`, `billing_not_active`) is not a capacity
+(`insufficient_quota`, `billing_hard_limit_reached`, `billing_not_active`, or one of OpenAI's codes for
+[used-up credit or a spend limit](https://developers.openai.com/api/docs/guides/error-codes), such as
+`credit_balance_exhausted`) is not a capacity
 burst and keeps the ordinary schedule below, so a quota problem surfaces in seconds instead
 of after the full backoff. OpenRouter’s free daily quota (`free-models-per-day`) also keeps
 the ordinary schedule; its per-minute free limit keeps the rate-limit schedule. Other
@@ -1001,14 +1004,15 @@ or `llm-timeout-ms` plus 1 second, whichever is longer (about 10 minutes with th
 
 ### Provider notes
 
-Every provider except Anthropic is reached through the OpenAI chat-completions wire format. Robin
-normalizes the base URL (trailing slash, a pasted `/chat/completions` or `/messages`
-suffix, a missing `/v1` on the OpenAI and Anthropic hosts) and adjusts the request shape
+Every provider except Anthropic, and every OpenAI model before GPT-6, is reached through the OpenAI
+chat-completions wire format. Robin normalizes the base URL (trailing slash, a pasted
+`/chat/completions`, `/responses` or `/messages` suffix, a missing `/v1` on the OpenAI and
+Anthropic hosts) and adjusts the request shape
 for the hosts below. Self-hosted and proxy URLs are passed through unchanged.
 
 | Provider | `LLM_BASE_URL` | Notes |
 | --- | --- | --- |
-| OpenAI | `https://api.openai.com/v1` | `reasoning-effort` is sent as OpenAI-native `reasoning_effort`. Reasoning models (`o1`, `o3`, `o4-mini`, `gpt-5*`, `codex-*`) are sent without `temperature` and with `max_completion_tokens` instead of `max_tokens`, because they reject both |
+| OpenAI | `https://api.openai.com/v1` | `reasoning-effort` is sent as OpenAI-native `reasoning_effort`. Reasoning models (`o1`, `o3`, `o4-mini`, `gpt-5*`, `codex-*`) are sent without `temperature` and with `max_completion_tokens` instead of `max_tokens`, because they reject both. GPT-6 and later use the Responses API; see [GPT-6 through the Responses API](#gpt-6-through-the-responses-api) |
 | Anthropic (Claude) | `https://api.anthropic.com/v1` | Uses Anthropic's own [Messages API](https://platform.claude.com/docs/en/api/messages) with your regular Anthropic API key (`LLM_API_KEY`). `https://api.anthropic.com` without `/v1` is accepted. See [Claude through the Messages API](#claude-through-the-messages-api) |
 | OpenRouter | `https://openrouter.ai/api/v1` | `reasoning-effort` uses the OpenRouter `reasoning: { effort, exclude }` object; router models get stall detection and provider fallbacks |
 | OpenCode Go | `https://opencode.ai/zen/go/v1` | Keep your existing `LLM_API_KEY` and provider settings; Robin supplies the required User-Agent and one UUID `x-opencode-session` per client run, reusing it across retries and turns. This is automatic only for the official Go endpoint. Configured effort uses top-level `reasoning_effort`; rejections surface without dropping it. See [OpenCode Go](https://opencode.ai/docs/go/#where-can-i-use-it) |
@@ -1040,6 +1044,33 @@ chat-completions format.
   mode the usual diff-only fallback still runs.
 - **Time limits.** Replies are streamed. `llm-timeout-ms` bounds the wait for the response to start, and a
   response that sends no data for 5 minutes ends the attempt.
+
+### GPT-6 through the Responses API
+
+OpenAI's models from GPT-6 on refuse function tools together with reasoning in Chat Completions, and
+agent mode needs both. With `LLM_BASE_URL` set to `https://api.openai.com/v1` (or a regional host such
+as `https://eu.api.openai.com/v1`) and a model named `gpt-6…` or later, Robin uses the
+[Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses). Older OpenAI models
+and every other address, including a proxy that serves the same model, keep the chat-completions format.
+
+- **Nothing stored.** Every request sends `store: false`. OpenAI returns the model's reasoning encrypted,
+  and Robin sends it back unchanged on the next turn, with the tool results behind it. When Robin trims
+  or compacts the history, it leaves the earlier reasoning out, because OpenAI drops reasoning behind an
+  edited history.
+- **Caching.** In agent mode, OpenAI [caches](https://developers.openai.com/api/docs/guides/prompt-caching)
+  the growing conversation by itself, and later turns read the earlier input at a lower price. Writing to
+  the cache costs more than plain input, so a single-shot review and `/summary`, which send their input
+  once, turn it off.
+- **Effort.** `reasoning-effort` is sent as `reasoning.effort`. The levels depend on the model;
+  `gpt-6.2-sol` takes `low`, `medium`, `high`, `xhigh` and `max`. A rejected value falls back once to the
+  model's default, with a warning in the log and the status comment. Unset sends nothing.
+- **Output.** `max-output-tokens` is sent as `max_output_tokens`, and reasoning counts toward it. Unset
+  sends no limit. `llm-temperature` has no effect: these models reject it.
+- **Refusals.** When the model declines a request or OpenAI filters the answer, Robin reports
+  `The model refused this request (stop_reason=refusal…)` and does not retry that request. In agent mode
+  the usual diff-only fallback still runs.
+- **Time limits.** The reply arrives in one piece, so `llm-timeout-ms` (10 minutes by default) bounds each
+  request. Raise it if a large review at `xhigh` or `max` runs into it.
 
 ### Models that reject request parameters
 
@@ -1130,7 +1161,8 @@ reasoning-effort: max
 
 The request shape depends on `LLM_BASE_URL`:
 
-- `api.openai.com`: OpenAI-native `reasoning_effort: "<value>"`.
+- `api.openai.com`: OpenAI-native `reasoning_effort: "<value>"`, or `reasoning: { effort: "<value>" }` for
+  GPT-6 and later.
 - Official `https://api.mistral.ai/v1` endpoint (including normalized trailing slashes and
   `/chat/completions` suffixes): top-level `reasoning_effort: "<value>"`. Other paths on
   that host use the generic shape below.
