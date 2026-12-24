@@ -29,6 +29,7 @@ import {
   isContextLengthError,
   isRateLimitError,
   isRetriableLlmError,
+  isToolChoiceRejection,
   isToolsUnsupportedError,
   isUnsupportedReasoningEffortError,
   LlmRequestCancelledError,
@@ -277,6 +278,8 @@ export class LLMClient {
   private responseFormat: "json_schema" | "json_object" | "none" = "json_schema";
   private tokenLimitParam: TokenLimitParam | undefined = "max_tokens";
   private droppedParams: DroppableRequestParam[] = [];
+  /** The provider rejected `tool_choice: "none"`; later no-tools requests omit `tools` instead. */
+  private toolChoiceNoneRejected = false;
   /** Set once a leased account is refused; every later call repeats it without a request. */
   private refusal?: { status: number; error: LLMRequestError };
   /** Start of a leased account's 429 streak. It outlives a call, which a caller's deadline can cut short. */
@@ -641,7 +644,10 @@ export class LLMClient {
       // Checked before the physical ledger row and dispatch, and again after any awaited
       // progress or compatibility work above.
       throwIfAborted(options.signal);
-      const request = this.prepareRequest(messages, options);
+      // Here, so that it holds for every client's own request format. Leaving out both, not only
+      // `tool_choice`, keeps the model from calling a tool instead.
+      const request = this.prepareRequest(messages, this.toolChoiceNoneRejected && options.toolChoice === "none"
+        ? { ...options, tools: undefined, toolChoice: undefined } : options);
       assertRequestFits(request.body, this.estimatedRequestTokenBudget, request.outputLimit?.value);
       const record = this.usageLedger?.begin(options.usageContext, logicalCall, outerAttempt, ++compatibility,
         compatibility > 1 ? "compatibility-retry" : trigger, {
@@ -697,9 +703,21 @@ export class LLMClient {
       if (reason && await this.applyReasoningFallback(error, reason)) return "reasoning";
     }
     const body = request.body as ChatRequest;
-    if (!this.applyParameterFallback(error, body)) return null;
+    if (!this.applyParameterFallback(error, body)) {
+      return this.applyToolChoiceFallback(error, body) ? "tool-choice" : null;
+    }
     const param = findUnsupportedRequestParam(error, this.sentDroppableParams(body));
     return param === "temperature" ? "temperature" : param === "response_format" ? "response-format" : "output-limit";
+  }
+
+  /** One-shot: the rebuilt request has no `tool_choice`. */
+  private applyToolChoiceFallback(error: unknown, request: ChatRequest): boolean {
+    if (request.tool_choice !== "none" || !isToolChoiceRejection(error)) return false;
+    this.toolChoiceNoneRejected = true;
+    core.warning(
+      `Provider rejected the tool_choice parameter (${providerFailureSummary(error)}). Retrying once without tools and tool_choice and keeping that shape for later no-tools requests of this run.`
+    );
+    return true;
   }
 
   protected async applyReasoningFallback(error: unknown, fallbackReason: ReasoningFallbackReason): Promise<boolean> {
@@ -849,7 +867,8 @@ export class LLMClient {
       if (signal?.aborted) throw new LlmRequestCancelledError();
       if (finishReason === "length") throw new CompletionLengthError(usage);
       if (!gotFirstChunk) {
-        if ((request.tools && isToolsUnsupportedError(error)) || isContextLengthError(error)) {
+        if ((request.tools && isToolsUnsupportedError(error)) || isContextLengthError(error) ||
+          (request.tool_choice === "none" && isToolChoiceRejection(error))) {
           throw error;
         }
         // A 400/422 mentioning a reasoning request key or rejecting a parameter we sent is a

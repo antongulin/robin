@@ -1096,6 +1096,13 @@ Dropping `temperature` or `response_format` is safe: the model falls back to its
 sampling, and the review parser already handles non-JSON output. Auth, rate-limit, server,
 and unrelated validation errors do not trigger this path.
 
+Some providers support only `tool_choice: "auto"` (Meta's Muse Ember is one). They reject
+the agent's final request, which sends `tool_choice: "none"`, with a 400 or 422 that names
+`tool_choice`. Robin logs a warning and sends that request once more without `tools` and
+`tool_choice`, and keeps that shape for later no-tools requests of the run, such as the final
+answer repair. Turns that may call tools do not change. The input of the extra request may not
+be read from the provider's cache.
+
 ### Models that require a fixed temperature
 
 Robin samples at `0.1` so reviews stay near-deterministic. Some providers reject that and

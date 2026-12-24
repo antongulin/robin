@@ -1245,3 +1245,72 @@ describe("REVIEW_JSON_SCHEMA", () => {
     }
   });
 });
+
+describe("LLMClient providers that reject tool_choice none", () => {
+  const rejection = () => Object.assign(new Error(
+    'only `"auto"` is supported for `tool_choice`. `"none"`, `"required"`, and named function choices are not currently supported'
+  ), { status: 400 });
+  const tools = [{ type: "function" as const, function: { name: "read_file", parameters: { type: "object" } } }];
+  const messages = [{ role: "user" as const, content: "review" }];
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it("leaves a rejection that does not name tool_choice unchanged", async () => {
+    const client = makeClient("https://provider.invalid/v1", "model");
+    const create = stubOpenAI(client);
+    create.mockRejectedValue(Object.assign(new Error("Request rejected"), { status: 400 }));
+
+    await expect(client.chatWithTools(messages, tools, { toolChoice: "none" }))
+      .rejects.toThrow("Failed to get response from LLM: Provider rejected request parameters (HTTP 400)");
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after one retry when the second request is rejected too", async () => {
+    const client = makeClient("https://provider.invalid/v1", "model");
+    const create = stubOpenAI(client);
+    create.mockRejectedValue(rejection());
+
+    await expect(client.chatWithTools(messages, tools, { toolChoice: "none" }))
+      .rejects.toThrow("Failed to get response from LLM: Provider rejected request parameters (HTTP 400)");
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps effort and the token cap, and keeps tools on later turns", async () => {
+    const client = makeClient("https://provider.invalid/v1", "model", { maxOutputTokens: 2048, effort: "max" });
+    const create = stubOpenAI(client);
+    create.mockRejectedValueOnce(rejection()).mockResolvedValue(completionResponse("review text"));
+
+    await client.chatWithTools(messages, tools, { toolChoice: "none" });
+    await client.chatWithTools(messages, tools);
+
+    const [first, retry, later] = create.mock.calls.map(([body]) => body);
+    expect(retry.reasoning).toEqual(first.reasoning);
+    expect(retry.reasoning).toMatchObject({ effort: "max" });
+    expect(retry.max_tokens).toBe(2048);
+    expect(retry).not.toHaveProperty("tools");
+    expect(later.tools).toEqual(tools);
+  });
+
+  it("still reports a first-turn tool_choice rejection as unsupported tools", async () => {
+    const client = makeClient("https://provider.invalid/v1", "model");
+    const create = stubOpenAI(client);
+    create.mockRejectedValue(Object.assign(rejection(), { param: "tool_choice" }));
+
+    await expect(client.chatWithTools(messages, tools)).rejects.toBeInstanceOf(ToolsUnsupportedError);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a router stream instead of reporting a stall", async () => {
+    const client = makeClient("https://openrouter.ai/api/v1", "openrouter/free");
+    const create = stubOpenAI(client);
+    create.mockRejectedValueOnce(rejection()).mockResolvedValueOnce(
+      streamOf([{ model: "resolved-model", choices: [{ delta: { content: "review text" }, finish_reason: "stop" }] }])
+    );
+
+    await expect(client.chatWithTools(messages, tools, { toolChoice: "none" }))
+      .resolves.toMatchObject({ content: "review text" });
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[1][0]).not.toHaveProperty("tools");
+    expect(create.mock.calls[1][0]).not.toHaveProperty("tool_choice");
+  });
+});

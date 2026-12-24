@@ -167,3 +167,18 @@ test("A6-4 does not dispatch a compatibility rebuild after the signal aborts", a
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({ max_tokens: 1234 });
 });
+
+test("cancelling the retry after a rejected tool_choice none sends no third request", async () => {
+  const controller = new AbortController();
+  const { client, requests } = offlineClient((_body, init, index) => {
+    if (index === 0) return failure(400, "only auto is supported for tool_choice");
+    controller.abort();
+    return pendingUntilAborted(init);
+  }, { maxAttempts: 3 });
+  const tools = [{ type: "function" as const, function: { name: "read_file", parameters: { type: "object" } } }];
+
+  await expect(client.chatWithTools([{ role: "user", content: "review" }], tools,
+    { toolChoice: "none", signal: controller.signal })).rejects.toBeInstanceOf(LlmRequestCancelledError);
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).not.toHaveProperty("tool_choice");
+});

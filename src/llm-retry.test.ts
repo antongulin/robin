@@ -9,6 +9,7 @@ import {
   isOpenRouterRouterModel,
   isContextLengthError,
   isRateLimitError,
+  isToolChoiceRejection,
   isRetriableLlmError,
   isToolsUnsupportedError,
   isUnsupportedReasoningEffortError,
@@ -1039,5 +1040,28 @@ describe("isContextLengthError", () => {
     self.cause = self;
     expect(isContextLengthError(self)).toBe(false);
     expect(isContextLengthError(new Error("wrapped", { cause: withStatus(413, "Request rejected") }))).toBe(true);
+  });
+});
+
+describe("isToolChoiceRejection", () => {
+  const message =
+    'only `"auto"` is supported for `tool_choice`. `"none"`, `"required"`, and named function choices are not currently supported';
+  const failure = (status: number, text: string, param?: string) =>
+    Object.assign(new Error(text), { status, ...(param ? { param } : {}) });
+
+  it("accepts a 400 or 422 that names tool_choice in the message or param", () => {
+    expect(isToolChoiceRejection(failure(400, message))).toBe(true);
+    expect(isToolChoiceRejection(failure(422, message))).toBe(true);
+    expect(isToolChoiceRejection(failure(400, "Invalid value", "tool_choice"))).toBe(true);
+  });
+
+  it("rejects other statuses and errors that do not name tool_choice", () => {
+    for (const status of [404, 429, 500]) expect(isToolChoiceRejection(failure(status, message))).toBe(false);
+    expect(isToolChoiceRejection(failure(400, "Request rejected"))).toBe(false);
+    expect(isToolChoiceRejection(failure(400, "unknown field tool_choices"))).toBe(false);
+  });
+
+  it("is not a tools-unsupported error for the real message", () => {
+    expect(isToolsUnsupportedError(failure(400, message))).toBe(false);
   });
 });

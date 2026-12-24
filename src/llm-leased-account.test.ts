@@ -232,3 +232,15 @@ test.each([
 
   expect(client.refusedStatus).toBeUndefined();
 });
+
+test("a rejected tool_choice none does not refuse a leased account", async () => {
+  const { client, create } = setup();
+  create.mockRejectedValueOnce(providerError(400, { param: "tool_choice" })).mockResolvedValue(success);
+  const tools = [{ type: "function" as const, function: { name: "read_file", parameters: { type: "object" } } }];
+
+  await expect(client.chatWithTools([{ role: "user", content: "review" }], tools, { toolChoice: "none" }))
+    .resolves.toMatchObject({ content: "review" });
+  expect(client.refusedStatus).toBeUndefined();
+  await expect(settle(client)).resolves.toMatchObject({ content: "review" });
+  expect(create).toHaveBeenCalledTimes(3);
+});

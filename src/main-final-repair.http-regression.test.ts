@@ -44,7 +44,12 @@ interface WireRequest {
 interface Scenario {
   final: "parse" | "prose";
   repair?: "json" | "markdown" | "prose";
+  /** The provider supports only `tool_choice: "auto"`. */
+  autoToolChoiceOnly?: boolean;
 }
+
+const TOOL_CHOICE_REJECTION =
+  'only `"auto"` is supported for `tool_choice`. `"none"`, `"required"`, and named function choices are not currently supported';
 
 const findings = (marker: string) =>
   JSON.stringify({
@@ -79,12 +84,17 @@ async function execute(scenario: Scenario) {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as WireRequest;
       requests.push(body);
       res.setHeader("content-type", "application/json");
+      if (scenario.autoToolChoiceOnly && body.tool_choice !== undefined) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: { type: "invalid_request_error", message: TOOL_CHOICE_REJECTION } }));
+        return;
+      }
       const toolResult = body.messages.find((message) => message.role === "tool");
       const investigate = Boolean(body.tools) && !toolResult;
       let content: string;
       if (investigate) {
         content = "";
-      } else if (!body.tools) {
+      } else if (!body.tools && !toolResult) {
         content = findings("STRUCTURED_RETRY_FINDING");
       } else if (isRepair(body)) {
         content =
@@ -263,4 +273,39 @@ test("FR15d keeps today's requests when the forced final already parses", async 
   expect(result.reviewBody).toContain("FINAL_JSON_FINDING");
   expect(result.lastStatus).toContain("agent review: 2 turns · 1 tool call");
   expect(result.fullReport.agent_activity).toMatchObject({ turns: 2, tool_calls: 1 });
+});
+
+const toolChoiceWarnings = () =>
+  jest.mocked(core.warning).mock.calls.filter(([message]) => String(message).includes("tool_choice"));
+
+test("sends the forced final once more without tools when tool_choice none is rejected", async () => {
+  const result = await execute({ final: "parse", autoToolChoiceOnly: true });
+
+  expect(core.setFailed).not.toHaveBeenCalled();
+  expect(result.requests).toHaveLength(3);
+  expect(result.requests[1].tool_choice).toBe("none");
+  expect(result.requests[2]).not.toHaveProperty("tools");
+  expect(result.requests[2]).not.toHaveProperty("tool_choice");
+  expect(result.requests[2].messages).toEqual(result.requests[1].messages);
+  expect(result.reviewBody).toContain("FINAL_JSON_FINDING");
+  expect(result.reviewBody).not.toContain("STRUCTURED_RETRY_FINDING");
+  expect(result.lastStatus).toContain("agent review: 2 turns · 1 tool call");
+  expect(phases(result.fullReport)).toEqual(["agent", "forced-final", "forced-final"]);
+  expect(result.fullReport.ledger[1].compatibility_adjustment).toBe("tool-choice");
+  expect(toolChoiceWarnings()).toHaveLength(1);
+});
+
+test("sends the repair without tools at once after tool_choice none was rejected", async () => {
+  const result = await execute({ final: "prose", repair: "json", autoToolChoiceOnly: true });
+
+  expect(core.setFailed).not.toHaveBeenCalled();
+  expect(result.requests).toHaveLength(4);
+  expect(isRepair(result.requests[3])).toBe(true);
+  expect(result.requests[3]).not.toHaveProperty("tools");
+  expect(result.requests[3]).not.toHaveProperty("tool_choice");
+  expect(phases(result.fullReport)).toEqual(["agent", "forced-final", "forced-final", "forced-final"]);
+  expect(result.fullReport.ledger[3].compatibility_adjustment).toBeNull();
+  expect(result.reviewBody).toContain("REPAIR_JSON_FINDING");
+  expect(result.reviewBody).not.toContain("STRUCTURED_RETRY_FINDING");
+  expect(toolChoiceWarnings()).toHaveLength(1);
 });

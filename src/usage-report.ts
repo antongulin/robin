@@ -18,7 +18,7 @@ export interface UsageContext {
   recovery?: boolean;
 }
 type Outcome = "accepted" | "empty" | "length" | "error";
-export type CompatibilityAdjustment = "reasoning" | "temperature" | "output-limit" | "response-format";
+export type CompatibilityAdjustment = "reasoning" | "temperature" | "output-limit" | "response-format" | "tool-choice";
 export type AttemptTrigger = "initial" | "outer-empty-retry" | "outer-error-retry" | "compatibility-retry";
 interface MetricObservation { value: number | null; final: boolean; conflict: boolean }
 export interface UsageAttempt {
