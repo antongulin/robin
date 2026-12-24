@@ -94,6 +94,7 @@ test("AQ1 the lease request is signed over the full path and matches the fixed v
 test.each([
   ["503", () => Promise.resolve(reply(503))],
   ["a network error", () => Promise.reject(new TypeError("fetch failed"))],
+  ["an answer that breaks off", () => Promise.resolve({ ...reply(200), text: () => Promise.reject(new TypeError("terminated")) })],
 ])("AQ2 one retry after %s, signed anew", async (_name, first) => {
   fetchMock
     .mockImplementationOnce(() => { jest.setSystemTime(Date.now() + 2000); return first(); })

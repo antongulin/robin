@@ -93,15 +93,19 @@ export class AccountQueue {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
     try {
-      const send = () => this.send("lease", body, controller.signal);
-      let response = await send().catch((error) => {
+      // One try includes reading a 200: a connection that breaks there is a network error too.
+      const ask = async () => {
+        const answer = await this.send("lease", body, controller.signal);
+        return { status: answer.status, text: answer.status === 200 ? await answer.text() : "" };
+      };
+      let response = await ask().catch((error) => {
         if (controller.signal.aborted) throw error;
         return undefined;
       });
-      if (!response || response.status >= 500) response = await send();
+      if (!response || response.status >= 500) response = await ask();
       if (response.status === 204) return noLease("no account is free", core.info);
       if (response.status !== 200) return noLease(`HTTP ${response.status}`);
-      const lease = this.readLease(await response.text());
+      const lease = this.readLease(response.text);
       if (!lease) return noLease("the answer did not match the protocol");
       this.active = { id: lease.id, receivedAt: Date.now(), attemptsBefore: this.usage.attemptCount };
       const effort = lease.reasoningEffort ? ` and reasoning effort "${lease.reasoningEffort}"` : "";

@@ -639,7 +639,8 @@ be visible there.
 | Anything else, including a redirect or a `200` that does not match the table above | Uses its own inputs. No release follows |
 
 Each time Robin falls back to its own inputs, it logs one line that says why. Asking takes at
-most 10 seconds in all, counting both tries and reading the body.
+most 10 seconds in all, counting both tries and reading the body. A retry repeats the same
+`run_id`, `run_attempt` and `exclude`, so answer it with the lease you already gave.
 
 ### Release
 
