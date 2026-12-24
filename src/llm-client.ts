@@ -42,6 +42,7 @@ import {
 import {
   detectLlmProvider,
   isOpenCodeGoEndpoint,
+  isOpenCodeZenEndpoint,
   isMistralEndpoint,
   normalizeMistralErrorBody,
   isOpenAIReasoningModel,
@@ -238,6 +239,7 @@ export class LLMClient {
   private model: string;
   private provider: LlmProvider;
   private openCodeGo: boolean;
+  private readonly openCodeZen: boolean;
   private readonly mistral: boolean;
   private maxOutputTokens?: number;
   private maxAttempts: number;
@@ -288,6 +290,7 @@ export class LLMClient {
     const normalizedBaseUrl = normalizeLlmBaseUrl(baseUrl);
     this.provider = detectLlmProvider(normalizedBaseUrl);
     this.openCodeGo = isOpenCodeGoEndpoint(normalizedBaseUrl);
+    this.openCodeZen = isOpenCodeZenEndpoint(normalizedBaseUrl);
     this.mistral = isMistralEndpoint(normalizedBaseUrl);
     if (normalizedBaseUrl !== baseUrl.trim()) {
       core.info(`Normalized LLM base URL: ${baseUrl} -> ${normalizedBaseUrl}`);
@@ -884,7 +887,7 @@ export class LLMClient {
     }
 
     if (this.reasoningEffort && !this.reasoningFallbackActive) {
-      if (this.provider === "openai" || this.openCodeGo || this.mistral) {
+      if (this.provider === "openai" || this.openCodeGo || this.openCodeZen || this.mistral) {
         // These endpoints use the native top-level field.
         request.reasoning_effort = this.reasoningEffort;
       } else if (this.provider !== "anthropic") {

@@ -71,6 +71,18 @@ export function isOpenCodeGoEndpoint(baseUrl: string): boolean {
   );
 }
 
+/** True only for OpenCode's pay-as-you-go API endpoint (`https://opencode.ai/zen/v1`) after normalizing pasted suffixes. */
+export function isOpenCodeZenEndpoint(baseUrl: string): boolean {
+  const url = parseUrl(normalizeLlmBaseUrl(baseUrl));
+  return Boolean(
+    url &&
+      url.protocol === "https:" &&
+      url.hostname.toLowerCase() === "opencode.ai" &&
+      !url.port &&
+      url.pathname === "/zen/v1",
+  );
+}
+
 /** True only for the official Mistral API endpoint (`https://api.mistral.ai/v1`) after normalizing pasted suffixes. */
 export function isMistralEndpoint(baseUrl: string): boolean {
   const url = parseUrl(normalizeLlmBaseUrl(baseUrl));

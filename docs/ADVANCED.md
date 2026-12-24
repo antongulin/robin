@@ -1107,8 +1107,10 @@ The request shape depends on `LLM_BASE_URL`:
 - Official `https://opencode.ai/zen/go/v1` endpoint (including normalized trailing slashes
   and `/chat/completions` suffixes): top-level `reasoning_effort: "<value>"`, with no nested
   `reasoning` object. Robin retains any configured effort across retries. If Go rejects it,
-  the error surfaces instead of retrying without effort. Main Zen, other hosts, HTTP URLs,
+  the error surfaces instead of retrying without effort. Other hosts, HTTP URLs,
   and nondefault ports use the generic shape below.
+- OpenCode's pay-as-you-go endpoint `https://opencode.ai/zen/v1`: top-level
+  `reasoning_effort: "<value>"` too. A rejected effort falls back once, as described below.
 - `api.anthropic.com`: nothing is sent — Anthropic's compatibility endpoint ignores
   reasoning controls and Claude decides its own thinking depth. Robin logs this once.
 - Everything else: OpenRouter-style `reasoning: { effort: "<value>", exclude: true }` —
