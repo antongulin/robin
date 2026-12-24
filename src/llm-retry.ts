@@ -316,6 +316,17 @@ export function isToolsUnsupportedError(error: unknown): boolean {
   return TOOLS_UNSUPPORTED_PHRASES.some((pattern) => pattern.test(message));
 }
 
+/**
+ * True when a 400/422 names `tool_choice`, e.g. a provider that supports only `"auto"` rejecting
+ * `"none"`. Only meaningful for a request that sent `tool_choice`.
+ */
+export function isToolChoiceRejection(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { status, param } = error as { status?: unknown; param?: unknown };
+  if (Number(status) !== 400 && Number(status) !== 422) return false;
+  return /\btool_choice\b/i.test(`${typeof param === "string" ? param : ""} ${errorMessage(error)}`);
+}
+
 const CONTEXT_LENGTH_PHRASES =
   /\b(?:context[_\s-]?length(?:[_\s-]?exceeded)?|context[_\s-]window|maximum\s+context|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+(?:input\s+)?tokens|reduce\s+the\s+length\s+of\s+the\s+(?:messages|prompt|input)|exceeds?\s+(?:the\s+)?(?:model'?s?\s+)?(?:maximum|max)\s+(?:context|input|prompt|token)|request\s+entity\s+too\s+large|payload\s+too\s+large)/i;
 

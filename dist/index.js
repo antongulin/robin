@@ -2057,6 +2057,8 @@ class LLMClient {
     responseFormat = "json_schema";
     tokenLimitParam = "max_tokens";
     droppedParams = [];
+    /** The provider rejected `tool_choice: "none"`; later no-tools requests omit `tools` instead. */
+    toolChoiceNoneRejected = false;
     /** Set once a leased account is refused; every later call repeats it without a request. */
     refusal;
     /** Start of a leased account's 429 streak. It outlives a call, which a caller's deadline can cut short. */
@@ -2406,10 +2408,19 @@ class LLMClient {
                 return "reasoning";
         }
         const body = request.body;
-        if (!this.applyParameterFallback(error, body))
-            return null;
+        if (!this.applyParameterFallback(error, body)) {
+            return this.applyToolChoiceFallback(error, body) ? "tool-choice" : null;
+        }
         const param = (0, llm_retry_1.findUnsupportedRequestParam)(error, this.sentDroppableParams(body));
         return param === "temperature" ? "temperature" : param === "response_format" ? "response-format" : "output-limit";
+    }
+    /** One-shot: the rebuilt request has no `tool_choice`. */
+    applyToolChoiceFallback(error, request) {
+        if (request.tool_choice !== "none" || !(0, llm_retry_1.isToolChoiceRejection)(error))
+            return false;
+        this.toolChoiceNoneRejected = true;
+        core.warning(`Provider rejected the tool_choice parameter (${providerFailureSummary(error)}). Retrying once without tools and tool_choice and keeping that shape for later no-tools requests of this run.`);
+        return true;
     }
     async applyReasoningFallback(error, fallbackReason) {
         if (this.reasoningFallbackActive || !this.reasoningEffort)
@@ -2548,7 +2559,8 @@ class LLMClient {
             if (finishReason === "length")
                 throw new CompletionLengthError(usage);
             if (!gotFirstChunk) {
-                if ((request.tools && (0, llm_retry_1.isToolsUnsupportedError)(error)) || (0, llm_retry_1.isContextLengthError)(error)) {
+                if ((request.tools && (0, llm_retry_1.isToolsUnsupportedError)(error)) || (0, llm_retry_1.isContextLengthError)(error) ||
+                    (request.tool_choice === "none" && (0, llm_retry_1.isToolChoiceRejection)(error))) {
                     throw error;
                 }
                 // A 400/422 mentioning a reasoning request key or rejecting a parameter we sent is a
@@ -2596,9 +2608,12 @@ class LLMClient {
             request[this.tokenLimitParam] = this.maxOutputTokens;
         }
         if (options.tools?.length) {
-            request.tools = options.tools;
-            if (options.toolChoice) {
-                request.tool_choice = options.toolChoice;
+            // Leaving out both, not only `tool_choice`, keeps the model from calling a tool instead.
+            if (options.toolChoice !== "none" || !this.toolChoiceNoneRejected) {
+                request.tools = options.tools;
+                if (options.toolChoice) {
+                    request.tool_choice = options.toolChoice;
+                }
             }
         }
         else if (options.jsonResponseMode && this.responseFormat !== "none") {
@@ -2871,6 +2886,7 @@ exports.isUnsupportedReasoningEffortError = isUnsupportedReasoningEffortError;
 exports.isInvalidReasoningEffortError = isInvalidReasoningEffortError;
 exports.findUnsupportedRequestParam = findUnsupportedRequestParam;
 exports.isToolsUnsupportedError = isToolsUnsupportedError;
+exports.isToolChoiceRejection = isToolChoiceRejection;
 exports.isContextLengthError = isContextLengthError;
 exports.isCancellationError = isCancellationError;
 exports.throwIfAborted = throwIfAborted;
@@ -3147,6 +3163,18 @@ function isToolsUnsupportedError(error) {
     }
     const message = errorMessage(error);
     return TOOLS_UNSUPPORTED_PHRASES.some((pattern) => pattern.test(message));
+}
+/**
+ * True when a 400/422 names `tool_choice`, e.g. a provider that supports only `"auto"` rejecting
+ * `"none"`. Only meaningful for a request that sent `tool_choice`.
+ */
+function isToolChoiceRejection(error) {
+    if (!error || typeof error !== "object")
+        return false;
+    const { status, param } = error;
+    if (Number(status) !== 400 && Number(status) !== 422)
+        return false;
+    return /\btool_choice\b/i.test(`${typeof param === "string" ? param : ""} ${errorMessage(error)}`);
 }
 const CONTEXT_LENGTH_PHRASES = /\b(?:context[_\s-]?length(?:[_\s-]?exceeded)?|context[_\s-]window|maximum\s+context|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+(?:input\s+)?tokens|reduce\s+the\s+length\s+of\s+the\s+(?:messages|prompt|input)|exceeds?\s+(?:the\s+)?(?:model'?s?\s+)?(?:maximum|max)\s+(?:context|input|prompt|token)|request\s+entity\s+too\s+large|payload\s+too\s+large)/i;
 /** Bounded cause-chain walk: wrappers keep the native provider error in `cause`. */
