@@ -101,6 +101,20 @@ export class UsageLedger {
 
   constructor(secrets: string[] = []) { this.secrets = secrets.filter(Boolean); }
 
+  /** A credential received during the run; report identifiers must never carry it. */
+  addSecret(value: string): void { if (value) this.secrets.push(value); }
+
+  get attemptCount(): number { return this.attempts.length; }
+
+  /** Counts for the attempts after the first `start`. An unobserved or overflowed sum is null. */
+  totalsSince(start: number) {
+    return this.observe(() => {
+      const { attempts, metrics } = this.aggregate(this.attempts.slice(start));
+      return { requests: attempts, input_tokens: metrics.prompt_tokens.observed_sum,
+        cached_input_tokens: metrics.cached_input_tokens.observed_sum, output_tokens: metrics.completion_tokens.observed_sum };
+    }) ?? { requests: null, input_tokens: null, cached_input_tokens: null, output_tokens: null };
+  }
+
   /** Fixed failure handling also contains hostile provider getters/normalization errors. */
   private observe<T>(fn: () => T): T | undefined {
     try { return fn(); } catch { this.coverageLost = true; return undefined; }
