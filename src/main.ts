@@ -49,6 +49,7 @@ import {
 import { getReviewPrompt, getSummaryPrompt, getHelpMessage } from "./prompts/review-prompts";
 import { ReviewerCommand, hasRequiredPermission, parseSlashCommand } from "./commands";
 import { shouldSkipSynchronizeEvent } from "./trigger";
+import { AccountQueue, LeaseOutcome, LlmAccount } from "./account-queue";
 
 async function run(): Promise<void> {
   let usage: UsageLedger | undefined;
@@ -60,6 +61,10 @@ async function run(): Promise<void> {
   let statusModel = "not configured";
   let reporter: StatusReporter | undefined;
   let onJobCancelled: (() => Promise<void>) | undefined;
+  let queue: AccountQueue | undefined;
+  let client: LLMClient | undefined;
+  let outcome: LeaseOutcome = "failed";
+  let httpStatus: number | null = null;
 
   try {
     const eventName = github.context.eventName;
@@ -152,12 +157,22 @@ async function run(): Promise<void> {
     const apiKey = suppliedApiKey || "ollama";
     const baseUrl = core.getInput("llm-base-url") || "";
     const model = core.getInput("model") || "";
+    const queueUrl = core.getInput("llm-queue-url") || "";
     usage = new UsageLedger([suppliedApiKey, token]);
     usage.configure({ repository: `${owner}/${repo}`, pr_number: prNumber, command,
       head_sha: eventName === "pull_request" ? payload.pull_request?.head?.sha ?? null : null,
       head_provenance: eventName === "pull_request" ? "event" : null,
       run_id: process.env.GITHUB_RUN_ID ?? null, run_attempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
       requested_model: model, provider: detectLlmProvider(baseUrl) });
+    // Created this early so that a cancel at any later point keeps it from asking.
+    if (queueUrl && !suppliedApiKey) {
+      core.info("Account queue: llm-queue-url is set without llm-api-key, which signs its requests; using the configured LLM inputs.");
+    } else if (queueUrl) {
+      queue = new AccountQueue(queueUrl, suppliedApiKey, {
+        repository: `${owner}/${repo}`, prNumber, command: command === "summary" ? "summary" : "review",
+        runId: process.env.GITHUB_RUN_ID ?? "", runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? "",
+      }, usage);
+    }
     const failOnHigh = core.getInput("fail-on-high") === "true";
     const maxDiffSizeInput = core.getInput("max-diff-size") || "";
     const maxCommentsInput = core.getInput("max-comments") || "25";
@@ -248,9 +263,8 @@ async function run(): Promise<void> {
       }
     };
     registerJobCancelHandler(async () => {
-      if (onJobCancelled) {
-        await onJobCancelled();
-      }
+      // Together, so the queue report does not wait for the status comment.
+      await Promise.allSettled([queue?.cancel(), onJobCancelled?.()]);
     });
 
     if (!baseUrl) {
@@ -280,7 +294,7 @@ async function run(): Promise<void> {
       );
     }
 
-    usage.configure({ requested_effort: { state: reasoningEffort ? "configured" : reasoningEffortConfigured ? "off" : "unset", value: reasoningEffort ?? null } });
+    usage.configure({ requested_effort: requestedEffort(reasoningEffort, reasoningEffortConfigured) });
     if (eventName === "issue_comment" && !observedHead) {
       try {
         observedHead = await fetchHeadSha(octokit, owner, repo, prNumber);
@@ -349,50 +363,119 @@ async function run(): Promise<void> {
       )
       : "";
 
-    const llm = new LLMClient(
-      baseUrl,
-      apiKey,
-      model,
-      maxOutputTokens,
-      llmTimeoutMs,
-      undefined,
-      llmTemperature,
-      (detail) => reporter?.setProvider(detail),
-      reasoningEffort,
-      usage,
-      estimatedRequestTokenBudget
-    );
     const useJsonMode = command === "review" && jsonResponseMode;
+    // A lease's effort takes the place of the input, through the same resolvers.
+    const effortFor = (leaseEffort?: string) => {
+      const input = leaseEffort || reasoningEffortInput;
+      return { value: resolveReasoningEffort(input, repoConfig), configured: isReasoningEffortConfigured(input, repoConfig) };
+    };
+    // Everything that talks to the model, so that a refused account restarts all of it.
+    const runModel = async (account: LlmAccount & { reasoningEffort?: string }, leased: boolean) => {
+      const effort = effortFor(account.reasoningEffort);
+      const llm = client = new LLMClient(
+        account.baseUrl,
+        account.apiKey,
+        account.model,
+        maxOutputTokens,
+        llmTimeoutMs,
+        undefined,
+        llmTemperature,
+        (detail) => reporter?.setProvider(detail),
+        effort.value,
+        usage,
+        estimatedRequestTokenBudget,
+        leased
+      );
+
+      let reviewText: string;
+      let reviewStats: string | undefined;
+      let findings: StructuredReview | undefined;
+      if (command === "summary") {
+        reviewText = (await runSummary(llm, reviewDiff, maxDiffSize)).content;
+      } else {
+        ({ content: reviewText, stats: reviewStats } = await runAgentOrSingleShotReview({
+          octokit: octokit!,
+          owner,
+          repo,
+          prNumber,
+          headSha: observedHead,
+          llm,
+          diff: reviewDiff,
+          maxDiffSize,
+          agentDiff: reviewDiff,
+          agentMaxDiffSize,
+          changedFiles: splitDiffIntoFiles(reviewDiff).map((file) => file.path),
+          reviewInstructions,
+          useJsonMode,
+          agentMode,
+          agentMaxTurns,
+          reporter: reporter!,
+          usage,
+        }));
+
+        core.info("Parsing review response...");
+        let parsedReview = ReviewParser.parseDetailed(reviewText);
+        findings = parsedReview.findings;
+
+        if (shouldRetryStructuredReview(findings, parsedReview.usedJson)) {
+          core.warning("Structured review parse was empty; retrying once with JSON-only instructions.");
+          reporter!.setStep("First pass returned no parseable findings — retrying with JSON-only instructions…");
+          const retryText = (
+            await runReview(
+              llm,
+              reviewDiff,
+              `${reviewInstructions}\n\nReturn ONLY a single valid JSON object. Do not use markdown.`,
+              true,
+              {
+                mode: "single-shot review",
+                setting: "max-diff-size",
+                limit: maxDiffSize,
+                detail: "structured JSON retry",
+              },
+              { phase: "structured-retry" }
+            )
+          ).content;
+          parsedReview = ReviewParser.parseDetailed(retryText);
+          findings = parsedReview.findings;
+        }
+      }
+      return { llm, reviewText, reviewStats, findings, effortConfigured: effort.configured };
+    };
+
+    const ownAccount: LlmAccount = { baseUrl, apiKey, model };
+    const useAccount = (account: LlmAccount & { reasoningEffort?: string }) => {
+      const effort = effortFor(account.reasoningEffort);
+      usage?.configure({ requested_model: account.model, provider: detectLlmProvider(account.baseUrl),
+        requested_effort: requestedEffort(effort.value, effort.configured) });
+      reporter?.setModel(account.model);
+    };
+    // A diff over this cap stops the run before its first request, so it takes no account.
+    const diffCap = command === "summary" || agentMode === "off" ? maxDiffSize : agentMaxDiffSize;
+    const lease = reviewDiff.length <= diffCap ? await queue?.lease() : undefined;
+    if (queue?.cancelled) return;
+    if (lease) useAccount(lease);
+
+    let result: Awaited<ReturnType<typeof runModel>>;
+    try {
+      result = await runModel(lease ?? ownAccount, lease !== undefined);
+    } catch (error) {
+      // Only a leased client has a refused status. The second run is outside this block: one move per run.
+      const refused = client?.refusedStatus;
+      if (!queue || refused === undefined) throw error;
+      core.warning(`Account queue: the leased account was refused (HTTP ${refused}); starting again.`);
+      await queue.release("refused", refused);
+      reporter.setStep("The account from the queue was refused — starting again…");
+      const next = await queue.lease();
+      if (queue.cancelled) return;
+      useAccount(next ?? ownAccount);
+      result = await runModel(next ?? ownAccount, next !== undefined);
+    }
+    const { llm, reviewText, reviewStats, effortConfigured } = result;
+    const findings = result.findings!; // set for every review; the summary path never reads it
     // Only a user-configured effort earns a PR-visible "fix your config" notice; a rejected
     // default falls back quietly in the logs.
     const reasoningNoticeReason = (): ReasoningFallbackReason | undefined =>
-      reasoningEffortConfigured ? llm.getReasoningFallbackReason() : undefined;
-    
-    let reviewText: string;
-    let reviewStats: string | undefined;
-    if (command === "summary") {
-      reviewText = (await runSummary(llm, reviewDiff, maxDiffSize)).content;
-    } else {
-      ({ content: reviewText, stats: reviewStats } = await runAgentOrSingleShotReview({
-        octokit,
-        owner,
-        repo,
-        prNumber,
-        headSha: observedHead,
-        llm,
-        diff: reviewDiff,
-        maxDiffSize,
-        agentDiff: reviewDiff,
-        agentMaxDiffSize,
-        changedFiles: splitDiffIntoFiles(reviewDiff).map((file) => file.path),
-        reviewInstructions,
-        useJsonMode,
-        agentMode,
-        agentMaxTurns,
-        reporter,
-        usage,
-      }));
-    }
+      effortConfigured ? llm.getReasoningFallbackReason() : undefined;
 
     usage.state = "completed";
     if (command === "summary") {
@@ -413,32 +496,6 @@ async function run(): Promise<void> {
       );
     } else {
       // Full review parsed and posted as a review
-      core.info("Parsing review response...");
-      let parsedReview = ReviewParser.parseDetailed(reviewText);
-      let findings = parsedReview.findings;
-
-      if (shouldRetryStructuredReview(findings, parsedReview.usedJson)) {
-        core.warning("Structured review parse was empty; retrying once with JSON-only instructions.");
-        reporter.setStep("First pass returned no parseable findings — retrying with JSON-only instructions…");
-        const retryText = (
-          await runReview(
-            llm,
-            reviewDiff,
-            `${reviewInstructions}\n\nReturn ONLY a single valid JSON object. Do not use markdown.`,
-            true,
-            {
-              mode: "single-shot review",
-              setting: "max-diff-size",
-              limit: maxDiffSize,
-              detail: "structured JSON retry",
-            },
-            { phase: "structured-retry" }
-          )
-        ).content;
-        parsedReview = ReviewParser.parseDetailed(retryText);
-        findings = parsedReview.findings;
-      }
-
       core.info(`Found ${findings.high.length} high, ${findings.medium.length} medium, ${findings.low.length} low, ${findings.suggestions.length} suggestions`);
 
       const reviewer = new GitHubReviewer(octokit as any, maxComments);
@@ -459,10 +516,14 @@ async function run(): Promise<void> {
     }
 
     onJobCancelled = undefined;
+    outcome = "completed";
     core.info("Done.");
 
   } catch (error) {
     if (usage) usage.state = "failed";
+    const refused = client?.refusedStatus;
+    outcome = refused === undefined ? "failed" : "refused";
+    httpStatus = refused ?? providerStatus(error);
     const message = error instanceof Error ? error.message : String(error);
     await reporter?.close();
     if (octokit && statusOwner && statusRepo && statusCommentId) {
@@ -473,11 +534,16 @@ async function run(): Promise<void> {
     onJobCancelled = undefined;
     try { await reporter?.close(); }
     finally {
+      await queue?.release(outcome, httpStatus);
       if (usage) {
         try { await publishUsageReport(usage); } catch { /* Reporting must preserve the original result. */ }
       }
     }
   }
+}
+
+function requestedEffort(effort: string | undefined, configured: boolean) {
+  return { state: effort ? "configured" as const : configured ? "off" as const : "unset" as const, value: effort ?? null };
 }
 
 async function addEyesReaction(
@@ -644,6 +710,13 @@ function errorCauseChain(error: unknown, maxNodes = 8): unknown[] {
     if (fallbackCause) pending.push(fallbackCause);
   }
   return chain;
+}
+
+/** The model provider's HTTP status behind a failed run; a GitHub status never counts. */
+function providerStatus(error: unknown): number | null {
+  const failure = errorCauseChain(error).find((entry) => entry instanceof LLMRequestError);
+  const statuses = errorCauseChain(failure).map((entry) => (entry as { status?: unknown }).status);
+  return statuses.find((status): status is number => typeof status === "number") ?? null;
 }
 
 function buildFailedStatusBody(error: unknown, command: "review" | "summary"): string {
@@ -1009,6 +1082,8 @@ async function runAgentOrSingleShotReview(
     if (error instanceof CompletionLengthError) throw error;
     // Cancellation is terminal: a caller abort must not start another physical request.
     if (isCancellationError(error)) throw error;
+    // A refused account would refuse the diff-only review too; the caller moves to another one.
+    if (params.llm.refusedStatus !== undefined) throw error;
     // Handle fallback rejection before the asynchronous snapshot cleanup in finally.
     if (error instanceof ToolsUnsupportedError) {
       core.warning(`${error.message}. Running single-shot diff review instead.`);

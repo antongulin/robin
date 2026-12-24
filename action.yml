@@ -20,6 +20,10 @@ inputs:
   model:
     description: "Model name to use. Examples: gpt-4o, llama3.2, codellama:13b, or your provider-specific model name."
     required: true
+  llm-queue-url:
+    description: "Optional address of your own account queue service, which picks the LLM account (base URL, model and key) for one review at a time. Empty (default) turns it off. Must be https, with no user info, query or fragment. See the protocol in docs/ADVANCED.md#account-queue-optional."
+    required: false
+    default: ""
   fail-on-high:
     description: "If true, the action will fail when high severity issues are found."
     required: false

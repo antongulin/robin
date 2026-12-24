@@ -477,6 +477,32 @@ export function isRateLimitError(error: unknown): boolean {
   return false;
 }
 
+/**
+ * The 401, 402 or 403 with which a provider refuses the account itself, through the same bounded,
+ * cycle-safe cause walk: a router stall wrapper hides the native status in `cause`.
+ */
+export function accountRefusalStatus(error: unknown): number | undefined {
+  return causeStatus(error, [401, 402, 403]);
+}
+
+/** Any 429, including one that names a used-up quota and so is not `isRateLimitError`. */
+export function has429Status(error: unknown): boolean {
+  return causeStatus(error, [429]) !== undefined;
+}
+
+function causeStatus(error: unknown, wanted: number[]): number | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
+    if (!current || typeof current !== "object" || seen.has(current)) return undefined;
+    seen.add(current);
+    const status = Number((current as { status?: unknown }).status);
+    if (wanted.includes(status)) return status;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 /** Provider codes/types that make a 429 permanent rather than a short capacity burst. */
 const PERMANENT_RATE_LIMIT_CONDITIONS = new Set([
   "insufficient_quota",

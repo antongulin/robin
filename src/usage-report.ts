@@ -88,6 +88,8 @@ export function normalizeUsage(value: unknown): UsageCounts {
 export class UsageLedger {
   private readonly invocationId = randomUUID();
   private readonly attempts: UsageAttempt[] = [];
+  /** Attempts refused with a 4xx. Kept beside the rows, so the report itself does not change. */
+  private readonly refused = new Set<UsageAttempt>();
   private logicalCalls = 0;
   private coverageLost = false;
   private agentActivity: { turns: number | null; tool_calls: number | null; compactions: number | null } | null = null;
@@ -100,6 +102,25 @@ export class UsageLedger {
   state: "skipped" | "completed" | "failed" = "skipped";
 
   constructor(secrets: string[] = []) { this.secrets = secrets.filter(Boolean); }
+
+  /** A credential received during the run; report identifiers must never carry it. */
+  addSecret(value: string): void { if (value) this.secrets.push(value); }
+
+  get attemptCount(): number { return this.attempts.length; }
+
+  /**
+   * Counts for the attempts after the first `start`. A refused attempt used no tokens. A sum that
+   * misses the count of any other attempt is null, never partial.
+   */
+  totalsSince(start: number) {
+    return this.observe(() => {
+      const attempts = this.attempts.slice(start);
+      const { metrics } = this.aggregate(attempts.filter(attempt => !this.refused.has(attempt)));
+      const whole = ({ complete, observed_sum }: MetricAggregate) => complete ? observed_sum ?? 0 : null;
+      return { requests: attempts.length, input_tokens: whole(metrics.prompt_tokens),
+        cached_input_tokens: whole(metrics.cached_input_tokens), output_tokens: whole(metrics.completion_tokens) };
+    }) ?? { requests: null, input_tokens: null, cached_input_tokens: null, output_tokens: null };
+  }
 
   /** Fixed failure handling also contains hostile provider getters/normalization errors. */
   private observe<T>(fn: () => T): T | undefined {
@@ -193,6 +214,8 @@ export class UsageLedger {
       // SDK-preserved envelope only. Do not inspect or serialize arbitrary error/body fields.
       const envelope = (error as { error?: { usage?: unknown } } | null)?.error;
       if (envelope?.usage !== undefined) this.capture(record, { usage: envelope.usage });
+      const status = Number((error as { status?: unknown } | null)?.status);
+      if (record && status >= 400 && status <= 499) this.refused.add(record);
     });
   }
 
