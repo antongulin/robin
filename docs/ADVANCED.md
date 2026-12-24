@@ -608,7 +608,7 @@ time and reject old timestamps.
 To grant a lease, answer `200`:
 
 ```json
-{"lease_id":"0b6f6c1e-3f5a-4d0e-9a57-2c1f4b8e7d31","account":"account-a","base_url":"https://llm.example.com/v1","model":"model-a","api_key":"leased-key","expires_at":"2027-01-01T12:00:00Z"}
+{"lease_id":"0b6f6c1e-3f5a-4d0e-9a57-2c1f4b8e7d31","account":"account-a","base_url":"https://llm.example.com/v1","model":"model-a","api_key":"leased-key","expires_at":"2027-01-01T12:00:00Z","reasoning_effort":"high"}
 ```
 
 | Field | Must be |
@@ -619,10 +619,11 @@ To grant a lease, answer `200`:
 | `model` | 1 to 256 characters, not blank, no control characters |
 | `api_key` | Printable ASCII without spaces, not empty |
 | `expires_at` | A date and time, for example ISO 8601. Robin checks that it parses and does not use it |
+| `reasoning_effort` | Optional. Up to 64 characters, no control characters. Used instead of the configured [`reasoning-effort`](#reasoning-effort-provider-dependent) while this lease runs, with the same values and the same handling of a level the provider rejects. Missing or empty keeps the configured effort |
 
-The three values replace `llm-base-url`, `llm-api-key` and `model` for the whole review.
-Robin treats them like the inputs, including provider detection from the base URL. All other
-settings stay. The run log shows the leased base URL, the account name and the model, and the
+`base_url`, `api_key` and `model` replace `llm-base-url`, `llm-api-key` and `model` for the whole review.
+Robin treats them like the inputs, including provider detection from the base URL. Apart from an
+optional `reasoning_effort`, all other settings stay. The run log shows the leased base URL, the account name and the model, and the
 pull request comment shows the model. None of these are masked.
 
 | Answer | What Robin does |
