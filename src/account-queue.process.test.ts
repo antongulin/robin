@@ -42,6 +42,8 @@ interface Scenario {
   release?: (n: number, context: Context) => Reply;
   model?: (account: Account, n: number, context: Context, call: Call) => Reply;
   github?: (call: Call, context: Context) => Reply | undefined;
+  /** An official provider host, which the bundle recognizes by its address. Its requests arrive as account "a". */
+  officialHost?: string;
 }
 
 let fixtures: string;
@@ -56,6 +58,10 @@ beforeAll(() => {
   mkdirSync(join(fixtures, "repo-head"));
   writeFileSync(join(fixtures, "repo-head", "a.ts"), "export const a = 1;\n");
   execFileSync("tar", ["-czf", "repo.tgz", "repo-head"], { cwd: fixtures });
+  writeFileSync(join(fixtures, "reroute.cjs"), `const https = require("https"), { request } = https;
+    const { REROUTE_HOST, REROUTE_PORT: port } = process.env;
+    https.request = (options, ...rest) => request(options.hostname === REROUTE_HOST
+      ? { ...options, host: "localhost", hostname: "localhost", port, path: "/a" + options.path } : options, ...rest);`);
 });
 afterAll(() => { if (fixtures) rmSync(fixtures, { recursive: true, force: true }); });
 
@@ -169,6 +175,8 @@ async function run(scenario: Scenario = {}) {
       GITHUB_REPOSITORY: "fixture/repository", GITHUB_EVENT_NAME: event.name, GITHUB_EVENT_PATH: join(directory, "event.json"),
       GITHUB_OUTPUT: join(directory, "output"), GITHUB_STEP_SUMMARY: join(directory, "summary"),
       GITHUB_RUN_ID: "99", GITHUB_RUN_ATTEMPT: "1",
+      ...(scenario.officialHost ? { NODE_OPTIONS: `--require "${join(fixtures, "reroute.cjs")}"`,
+        REROUTE_HOST: scenario.officialHost, REROUTE_PORT: String(modelPort) } : {}),
     };
     for (const [name, value] of Object.entries(inputs)) {
       if (value !== undefined) env[`INPUT_${name.toUpperCase()}`] = value;
@@ -509,4 +517,34 @@ test("in agent mode a refused account is not tried again with a diff-only review
   expect(result.log).not.toContain("running single-shot diff review instead");
   expect(result.comments.at(-1)).toContain("Provider authentication failed (HTTP 401)");
   expect(result.comments.join("\n")).not.toContain("diff-only");
+});
+
+test("a leased GPT-6 account reviews through the Responses API over a tool turn", async () => {
+  const usage = (input_tokens: number, cached_tokens: number) => ({ input_tokens, output_tokens: 5, total_tokens: input_tokens + 5,
+    input_tokens_details: { cached_tokens }, output_tokens_details: { reasoning_tokens: 3 } });
+  const toolTurn = [
+    { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "fixture-reasoning" },
+    { id: "fc_1", type: "function_call", call_id: "call_1", name: "read_file", arguments: '{"path":"a.ts"}', status: "completed" },
+  ];
+  const answer = [{ id: "msg_1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: CLEAN_REVIEW, annotations: [] }] }];
+  const result = await run({
+    officialHost: "api.openai.com",
+    inputs: { "agent-mode": "auto" },
+    lease: (_n, context) => {
+      const reply = lease("a", "high")(context);
+      return { ...reply, body: { ...(reply.body as object), base_url: "https://api.openai.com/v1", model: "gpt-6.2-sol" } };
+    },
+    model: (_account, n) => ({ body: { id: `resp_${n}`, object: "response", model: "gpt-6.2-sol", status: "completed", error: null,
+      incomplete_details: null, output: n === 1 ? toolTurn : answer, usage: n === 1 ? usage(100, 0) : usage(150, 90) } }),
+  });
+
+  expect(result.code).toBe(0);
+  const [first, second, ...others] = result.modelCalls("a");
+  expect(others).toHaveLength(0);
+  expect([first.path, first.headers.authorization, effortSent(first)]).toEqual(["/a/v1/responses", `Bearer ${KEYS.a}`, "high"]);
+  expect(second.json.input).toEqual([...first.json.input, ...toolTurn,
+    { type: "function_call_output", call_id: "call_1", output: expect.stringContaining("export const a = 1;") }]);
+  expect(result.outcomes).toEqual([["a", "completed", null]]);
+  expect(result.releases[0].json.usage).toMatchObject({ requests: 2, input_tokens: 250, cached_input_tokens: 90, output_tokens: 10 });
+  result.expectNoLeaks();
 });

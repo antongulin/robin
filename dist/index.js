@@ -2699,9 +2699,15 @@ exports.createLLMClient = createLLMClient;
 const anthropic_client_1 = __nccwpck_require__(60209);
 const llm_client_1 = __nccwpck_require__(53316);
 const llm_provider_1 = __nccwpck_require__(20710);
-/** The client that speaks the endpoint's own API; every other endpoint speaks chat completions. */
+const openai_responses_client_1 = __nccwpck_require__(56052);
+/** The client that speaks the API this endpoint and model need; everything else speaks chat completions. */
 function createLLMClient(...args) {
-    return (0, llm_provider_1.isAnthropicEndpoint)(args[0]) ? new anthropic_client_1.AnthropicClient(...args) : new llm_client_1.LLMClient(...args);
+    const [baseUrl, , model] = args;
+    if ((0, llm_provider_1.isAnthropicEndpoint)(baseUrl))
+        return new anthropic_client_1.AnthropicClient(...args);
+    if ((0, llm_provider_1.isOpenAIEndpoint)(baseUrl) && (0, llm_provider_1.needsResponsesApi)(model))
+        return new openai_responses_client_1.OpenAIResponsesClient(...args);
+    return new llm_client_1.LLMClient(...args);
 }
 //# sourceMappingURL=llm-factory.js.map
 
@@ -2719,10 +2725,13 @@ exports.isOpenCodeGoEndpoint = isOpenCodeGoEndpoint;
 exports.isOpenCodeZenEndpoint = isOpenCodeZenEndpoint;
 exports.isMistralEndpoint = isMistralEndpoint;
 exports.isAnthropicEndpoint = isAnthropicEndpoint;
+exports.isOpenAIEndpoint = isOpenAIEndpoint;
+exports.needsResponsesApi = needsResponsesApi;
 exports.normalizeMistralErrorBody = normalizeMistralErrorBody;
 exports.isOpenAIReasoningModel = isOpenAIReasoningModel;
 const OPENAI_CHAT_SUFFIX = /\/chat\/completions\/?$/i;
 const ANTHROPIC_MESSAGES_SUFFIX = /\/messages\/?$/i;
+const OPENAI_RESPONSES_SUFFIX = /\/responses\/?$/i;
 function parseUrl(baseUrl) {
     try {
         return new URL(baseUrl);
@@ -2764,6 +2773,9 @@ function normalizeLlmBaseUrl(baseUrl) {
     const provider = detectLlmProvider(trimmed);
     if (provider === "anthropic") {
         path = path.replace(ANTHROPIC_MESSAGES_SUFFIX, "");
+    }
+    else if (provider === "openai") {
+        path = path.replace(OPENAI_RESPONSES_SUFFIX, "");
     }
     path = path.replace(/\/+$/, "");
     if ((provider === "anthropic" || provider === "openai") && !/\/v\d+$/i.test(path)) {
@@ -2809,6 +2821,19 @@ function isAnthropicEndpoint(baseUrl) {
         url.hostname.toLowerCase() === "api.anthropic.com" &&
         !url.port &&
         url.pathname === "/v1");
+}
+/** True only for OpenAI's own API (`https://api.openai.com/v1`) or one of its regional hosts, such as `eu.api.openai.com`. */
+function isOpenAIEndpoint(baseUrl) {
+    const url = parseUrl(normalizeLlmBaseUrl(baseUrl));
+    return Boolean(url &&
+        url.protocol === "https:" &&
+        hostMatches(url.hostname.toLowerCase(), "api.openai.com") &&
+        !url.port &&
+        url.pathname === "/v1");
+}
+/** GPT-6 and later take function tools with reasoning only in the Responses API, not in Chat Completions. */
+function needsResponsesApi(model) {
+    return Number(/^gpt-(\d+)(?:[.-]|$)/i.exec(model.trim())?.[1]) >= 6;
 }
 /** Adapt Mistral's validation errors to the SDK's error envelope. */
 function normalizeMistralErrorBody(status, body) {
@@ -2877,7 +2902,7 @@ function isOpenAIReasoningModel(model) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.AgentDeadlineError = exports.LlmRequestCancelledError = void 0;
+exports.PERMANENT_RATE_LIMIT_CONDITIONS = exports.AgentDeadlineError = exports.LlmRequestCancelledError = void 0;
 exports.resolveLlmTimeoutMs = resolveLlmTimeoutMs;
 exports.isOpenRouterRouterModel = isOpenRouterRouterModel;
 exports.isOpenRouterProviderError = isOpenRouterProviderError;
@@ -3364,10 +3389,16 @@ function causeStatus(error, wanted, text = /(?:)/) {
     return undefined;
 }
 /** Provider codes/types that make a 429 permanent rather than a short capacity burst. */
-const PERMANENT_RATE_LIMIT_CONDITIONS = new Set([
+exports.PERMANENT_RATE_LIMIT_CONDITIONS = new Set([
     "insufficient_quota",
     "billing_hard_limit_reached",
     "billing_not_active",
+    // OpenAI's current codes for used-up credit or a spend limit: https://developers.openai.com/api/docs/guides/error-codes
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
 ]);
 /**
  * Matched only in OpenRouter's `Rate limit exceeded: free-models-per-day` wording, so advisory
@@ -3382,7 +3413,7 @@ const OPENROUTER_FREE_DAILY_QUOTA = /rate\s+limit\s+exceeded:\s*free-models-per-
 function hasPermanentRateLimitCondition(error) {
     const nested = error.error;
     const nestedBody = nested && typeof nested === "object" ? nested : undefined;
-    const namesPermanentCode = [error.code, error.type, nestedBody?.code, nestedBody?.type].some((value) => typeof value === "string" && PERMANENT_RATE_LIMIT_CONDITIONS.has(value.trim().toLowerCase()));
+    const namesPermanentCode = [error.code, error.type, nestedBody?.code, nestedBody?.type].some((value) => typeof value === "string" && exports.PERMANENT_RATE_LIMIT_CONDITIONS.has(value.trim().toLowerCase()));
     const namesDailyQuota = [error.message, nestedBody?.message].some((value) => typeof value === "string" && OPENROUTER_FREE_DAILY_QUOTA.test(value));
     return namesPermanentCode || namesDailyQuota;
 }
@@ -4810,6 +4841,171 @@ function runNativeGit(args, env) {
     });
 }
 //# sourceMappingURL=native-process.js.map
+
+/***/ }),
+
+/***/ 56052:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.OpenAIResponsesClient = void 0;
+const core = __importStar(__nccwpck_require__(37484));
+const review_schema_1 = __nccwpck_require__(40665);
+const llm_client_1 = __nccwpck_require__(53316);
+const llm_retry_1 = __nccwpck_require__(94069);
+/** GPT-6 and later through OpenAI's Responses API. Retries, logs, budget and usage stay with `LLMClient`. */
+class OpenAIResponsesClient extends llm_client_1.LLMClient {
+    constructor(...args) {
+        super(...args);
+        core.info("Using OpenAI's Responses API. llm-temperature is not sent: these models reject it.");
+    }
+    prepareRequest(messages, options) {
+        const effort = this.reasoningFallbackActive ? undefined : this.reasoningEffort;
+        const body = {
+            model: this.model,
+            // OpenAI keeps no response to continue from, so each reply carries its reasoning, encrypted, by default:
+            // https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses
+            store: false,
+            input: toInput(messages),
+            ...(effort ? { reasoning: { effort: effort } } : {}),
+            ...(this.maxOutputTokens ? { max_output_tokens: this.maxOutputTokens } : {}),
+            ...(options.tools?.length ? {
+                tools: options.tools.map(({ function: tool }) => ({
+                    type: "function",
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: tool.parameters ?? null,
+                    // Chat Completions' default. Unset, this API rewrites the schema to its strict form.
+                    strict: false,
+                })),
+                ...(options.toolChoice ? { tool_choice: options.toolChoice } : {}),
+            } : {
+                // Only a tool conversation sends its input again; without this, one-off input is billed as a cache write.
+                prompt_cache_options: { mode: "explicit" },
+                ...(options.jsonResponseMode
+                    ? { text: { format: { type: "json_schema", name: "robin_review", strict: true, schema: review_schema_1.REVIEW_JSON_SCHEMA } } }
+                    : {}),
+            }),
+        };
+        return {
+            body,
+            stream: false,
+            ...(effort ? { effort: { field: "reasoning.effort", value: effort } } : {}),
+            ...(this.maxOutputTokens ? { outputLimit: { field: "max_output_tokens", value: this.maxOutputTokens } } : {}),
+        };
+    }
+    async sendRequest(request, record, signal) {
+        const response = await this.client.responses.create(request.body, signal ? { signal } : undefined);
+        const calls = response.output.filter((item) => item.type === "function_call");
+        const messages = response.output.filter((item) => item.type === "message");
+        const filtered = response.incomplete_details?.reason === "content_filter";
+        const refused = filtered || messages.some(({ content }) => content.some(({ type }) => type === "refusal"));
+        const finishReason = refused ? "content_filter"
+            : response.status === "incomplete" ? "length"
+                : response.status === "completed" ? (calls.length > 0 ? "tool_calls" : "stop") : undefined;
+        const usage = toChatUsage(response.usage);
+        this.usageLedger?.capture(record, { model: response.model, usage, choices: [{ finish_reason: finishReason }] });
+        this.usageLedger?.received(record);
+        // Text or tool calls of a reply that never finished are not an answer.
+        if (response.status !== "completed" && response.status !== "incomplete")
+            throw toStatusError(response.error);
+        if (refused)
+            throw new llm_client_1.CompletionRefusedError(filtered ? "content_filter" : undefined);
+        // Commentary is never the answer. Beside tool calls it is all the text there is.
+        const spoken = calls.length > 0 ? messages : messages.filter(({ phase }) => phase !== "commentary");
+        const content = spoken.flatMap(message => message.content)
+            .map(part => (part.type === "output_text" ? part.text : "")).join("");
+        return {
+            content,
+            nativeContent: response.output,
+            model: response.model,
+            finishReason,
+            usage: (0, llm_client_1.extractUsage)(usage),
+            ...(calls.length > 0
+                ? { toolCalls: calls.map(call => ({ id: call.call_id, name: call.name, arguments: call.arguments })) } : {}),
+        };
+    }
+}
+exports.OpenAIResponsesClient = OpenAIResponsesClient;
+/** The system prompt is the first developer message: `instructions` go behind the input and are never cached. */
+function toInput(messages) {
+    return messages.flatMap((message) => {
+        const text = message.content ?? "";
+        if (message.role === "system")
+            return [{ role: "developer", content: text }];
+        if (message.role === "tool")
+            return [{ type: "function_call_output", call_id: message.tool_call_id, output: text }];
+        if (message.role !== "assistant")
+            return [{ role: "user", content: text }];
+        // Every output item, in its order: reasoning belongs to the calls and text behind it.
+        if (message.native_content)
+            return message.native_content;
+        const calls = message.tool_calls ?? [];
+        const spoken = { role: "assistant", content: text, phase: calls.length > 0 ? "commentary" : "final_answer" };
+        return [
+            ...(text.trim() ? [spoken] : []),
+            ...calls.map(call => ({
+                type: "function_call", call_id: call.id, name: call.function.name, arguments: call.function.arguments,
+            })),
+        ];
+    });
+}
+/** The chat-completions usage shape. `input_tokens` is already all input, cache reads and writes included. */
+function toChatUsage(usage) {
+    return usage ? {
+        prompt_tokens: usage.input_tokens,
+        completion_tokens: usage.output_tokens,
+        total_tokens: usage.total_tokens,
+        prompt_tokens_details: usage.input_tokens_details,
+        completion_tokens_details: usage.output_tokens_details,
+    } : undefined;
+}
+/**
+ * A reply can fail after it was accepted, with the error in a 200 body. Give it the status the shared
+ * retry rules read. Any other code is about the request or a policy, which a retry would not change.
+ */
+function toStatusError(error) {
+    const code = error?.code ?? "server_error";
+    const status = code === "server_error" || code === "server_is_overloaded" ? 500
+        : code === "rate_limit_exceeded" || code === "slow_down" || llm_retry_1.PERMANENT_RATE_LIMIT_CONDITIONS.has(code) ? 429 : 400;
+    return Object.assign(new Error(error?.message ?? "The response failed."), { status, code });
+}
+//# sourceMappingURL=openai-responses-client.js.map
 
 /***/ }),
 
@@ -6535,6 +6731,8 @@ class UsageLedger {
     attempts = [];
     /** Attempts refused with a 4xx. Kept beside the rows, so the report itself does not change. */
     refused = new Set();
+    /** Attempts whose reply had started, so they used input even when no count arrived. */
+    answered = new Set();
     logicalCalls = 0;
     coverageLost = false;
     agentActivity = null;
@@ -6622,9 +6820,9 @@ class UsageLedger {
                 stream: sent.stream, sent_model: this.identifier(sent.model),
                 sent_effort: { state: sent.effort !== undefined ? "sent" : sent.effortRemoved ? "removed-by-compatibility" :
                         this.metadata.requested_effort.state === "configured" ? "not-sent" : this.metadata.requested_effort.state,
-                    field: ["reasoning_effort", "reasoning", "output_config.effort"].includes(sent.effortField ?? "") ? sent.effortField : null,
+                    field: ["reasoning_effort", "reasoning", "reasoning.effort", "output_config.effort"].includes(sent.effortField ?? "") ? sent.effortField : null,
                     value: this.identifier(sent.effort) },
-                sent_output_limit: { field: sent.outputField === "max_tokens" || sent.outputField === "max_completion_tokens" ? sent.outputField : null,
+                sent_output_limit: { field: ["max_tokens", "max_completion_tokens", "max_output_tokens"].includes(sent.outputField ?? "") ? sent.outputField : null,
                     value: safeCount(sent.output) },
                 reported_model: null, model_conflict: false, finish_reason: null, outcome: "error", finished: false,
                 usage: Object.fromEntries(METRICS.map(key => [key, { value: null, final: false, conflict: false }])),
@@ -6637,6 +6835,7 @@ class UsageLedger {
         this.observe(() => {
             if (!record || !response || typeof response !== "object")
                 return;
+            this.answered.add(record);
             const raw = response;
             const model = this.identifier(raw.model);
             if (model) {
@@ -6664,7 +6863,7 @@ class UsageLedger {
     captureError(record, error) {
         this.observe(() => {
             // A reply that had started already used its input, whatever error ended it.
-            const started = record !== undefined && record.usage.prompt_tokens.value !== null;
+            const started = record !== undefined && this.answered.has(record);
             // SDK-preserved envelope only. Do not inspect or serialize arbitrary error/body fields.
             const envelope = error?.error;
             if (envelope?.usage !== undefined)

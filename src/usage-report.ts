@@ -90,6 +90,8 @@ export class UsageLedger {
   private readonly attempts: UsageAttempt[] = [];
   /** Attempts refused with a 4xx. Kept beside the rows, so the report itself does not change. */
   private readonly refused = new Set<UsageAttempt>();
+  /** Attempts whose reply had started, so they used input even when no count arrived. */
+  private readonly answered = new Set<UsageAttempt>();
   private logicalCalls = 0;
   private coverageLost = false;
   private agentActivity: { turns: number | null; tool_calls: number | null; compactions: number | null } | null = null;
@@ -173,9 +175,9 @@ export class UsageLedger {
         stream: sent.stream, sent_model: this.identifier(sent.model),
         sent_effort: { state: sent.effort !== undefined ? "sent" : sent.effortRemoved ? "removed-by-compatibility" :
           this.metadata.requested_effort.state === "configured" ? "not-sent" : this.metadata.requested_effort.state,
-          field: ["reasoning_effort", "reasoning", "output_config.effort"].includes(sent.effortField ?? "") ? sent.effortField! : null,
+          field: ["reasoning_effort", "reasoning", "reasoning.effort", "output_config.effort"].includes(sent.effortField ?? "") ? sent.effortField! : null,
           value: this.identifier(sent.effort) },
-        sent_output_limit: { field: sent.outputField === "max_tokens" || sent.outputField === "max_completion_tokens" ? sent.outputField : null,
+        sent_output_limit: { field: ["max_tokens", "max_completion_tokens", "max_output_tokens"].includes(sent.outputField ?? "") ? sent.outputField! : null,
           value: safeCount(sent.output) },
         reported_model: null, model_conflict: false, finish_reason: null, outcome: "error", finished: false,
         usage: Object.fromEntries(METRICS.map(key => [key, { value: null, final: false, conflict: false }])) as UsageAttempt["usage"],
@@ -188,6 +190,7 @@ export class UsageLedger {
   capture(record: UsageAttempt | undefined, response: unknown): void {
     this.observe(() => {
       if (!record || !response || typeof response !== "object") return;
+      this.answered.add(record);
       const raw = response as { usage?: unknown; model?: unknown; choices?: { finish_reason?: unknown }[] };
       const model = this.identifier(raw.model);
       if (model) {
@@ -212,7 +215,7 @@ export class UsageLedger {
   captureError(record: UsageAttempt | undefined, error: unknown): void {
     this.observe(() => {
       // A reply that had started already used its input, whatever error ended it.
-      const started = record !== undefined && record.usage.prompt_tokens.value !== null;
+      const started = record !== undefined && this.answered.has(record);
       // SDK-preserved envelope only. Do not inspect or serialize arbitrary error/body fields.
       const envelope = (error as { error?: { usage?: unknown } } | null)?.error;
       if (envelope?.usage !== undefined) this.capture(record, { usage: envelope.usage });
