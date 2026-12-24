@@ -208,6 +208,14 @@ describe("errors", () => {
     expect(totals()).toEqual({ requests: 3, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 });
   });
 
+  test("a rejected tool_choice none is sent once more without tools, then the error surfaces", async () => {
+    // Accepts at last, so that an endless retry fails this test instead of hanging it.
+    const { client, requests } = offline(index => index < 5
+      ? failure(400, { message: "only `\"auto\"` is supported for `tool_choice`." }) : reply([message("late")]));
+    await expect(client.chatWithTools([{ role: "user", content: "review" }], tools, { toolChoice: "none" })).rejects.toThrow(LLMRequestError);
+    expect(requests.map(({ body }) => ["tools" in body, body.tool_choice])).toEqual([[true, "none"], [false, undefined]]);
+  });
+
   test.each([401, 403])("a leased HTTP %i is a refused account", async status => {
     const { client, requests } = offline(() => failure(status, { code: "invalid_api_key" }), { leased: true });
     await expect(client.chatCompletion("system", "user")).rejects.toBeInstanceOf(LLMRequestError);

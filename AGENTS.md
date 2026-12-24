@@ -218,8 +218,9 @@ never advances the progress turn number, and logs
 exactly one decision line starting with `Final review repair` (the failure case is the
 warning `Final review repair failed (...)`). A caller cancellation during the repair still
 ends the run. A rejected `tool_choice: "none"` (400/422 naming it) is re-sent once
-without `tools` and `tool_choice`, and later no-tools requests of that client keep that shape;
-turns that may call tools are unchanged. See `docs/ADVANCED.md#investigation-and-limits`.
+without `tools` and `tool_choice`, and later no-tools requests of that client keep that shape
+(`performRequest` does this for every request format); turns that may call tools are
+unchanged. See `docs/ADVANCED.md#investigation-and-limits`.
 
 **Usage reporting.** Keep accounting below both retry loops and observe before extraction or
 awaited stream progress. Pass phase context explicitly; never send it to the provider.

@@ -2351,7 +2351,10 @@ class LLMClient {
             // Checked before the physical ledger row and dispatch, and again after any awaited
             // progress or compatibility work above.
             (0, llm_retry_1.throwIfAborted)(options.signal);
-            const request = this.prepareRequest(messages, options);
+            // Here, so that it holds for every client's own request format. Leaving out both, not only
+            // `tool_choice`, keeps the model from calling a tool instead.
+            const request = this.prepareRequest(messages, this.toolChoiceNoneRejected && options.toolChoice === "none"
+                ? { ...options, tools: undefined, toolChoice: undefined } : options);
             (0, request_budget_1.assertRequestFits)(request.body, this.estimatedRequestTokenBudget, request.outputLimit?.value);
             const record = this.usageLedger?.begin(options.usageContext, logicalCall, outerAttempt, ++compatibility, compatibility > 1 ? "compatibility-retry" : trigger, {
                 model: this.model, stream: request.stream,
@@ -2608,12 +2611,9 @@ class LLMClient {
             request[this.tokenLimitParam] = this.maxOutputTokens;
         }
         if (options.tools?.length) {
-            // Leaving out both, not only `tool_choice`, keeps the model from calling a tool instead.
-            if (options.toolChoice !== "none" || !this.toolChoiceNoneRejected) {
-                request.tools = options.tools;
-                if (options.toolChoice) {
-                    request.tool_choice = options.toolChoice;
-                }
+            request.tools = options.tools;
+            if (options.toolChoice) {
+                request.tool_choice = options.toolChoice;
             }
         }
         else if (options.jsonResponseMode && this.responseFormat !== "none") {
