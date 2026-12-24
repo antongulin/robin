@@ -52,12 +52,19 @@ function track<T>(promise: Promise<T>) {
   void promise.then((value) => { state.done = true; state.value = value; });
   return state;
 }
-function attempt(usage: UsageLedger, prompt: number, completion: number): void {
+function answered(usage: UsageLedger, response: object): void {
   const record = usage.begin(undefined, 1, 1, 1, "initial", { model: "model-a", stream: false, effortRemoved: false });
-  usage.capture(record, { usage: { prompt_tokens: prompt, completion_tokens: completion } });
+  usage.capture(record, response);
   usage.received(record);
   usage.finish(record, "accepted");
 }
+function attempt(usage: UsageLedger, prompt: number, completion: number): void {
+  answered(usage, { usage: { prompt_tokens: prompt, completion_tokens: completion } });
+}
+const counted = (prompt: number, completion: number, cached?: number) => ({ usage: {
+  prompt_tokens: prompt, completion_tokens: completion,
+  ...(cached === undefined ? {} : { prompt_tokens_details: { cached_tokens: cached } }),
+} });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -281,6 +288,22 @@ test("AQ8 one report per lease, with only that lease's usage and time", async ()
   expect(sent(1).url).toBe(`${ADDRESS}/v1/release`);
   expect(sent(1).body).toBe(`{"version":1,"lease_id":"${ID_A}","outcome":"completed","http_status":null,` +
     '"usage":{"requests":2,"input_tokens":300,"cached_input_tokens":null,"output_tokens":30,"duration_ms":4000}}');
+});
+
+test.each([
+  ["a request without usage", counted(100, 10, 40), {}, null, null, null],
+  ["cached tokens on one request only", counted(100, 10, 40), counted(200, 20), 300, null, 30],
+  ["every count on every request", counted(100, 10, 40), counted(200, 20, 50), 300, 90, 30],
+])("AQ35 the report never sends a partial sum: %s", async (_name, one, two, input, cached, output) => {
+  const usage = new UsageLedger();
+  const subject = await leased(usage);
+  answered(usage, one);
+  answered(usage, two);
+  fetchMock.mockResolvedValueOnce(reply(200));
+  await subject.release("completed");
+
+  expect(sent(1).json.usage).toMatchObject(
+    { requests: 2, input_tokens: input, cached_input_tokens: cached, output_tokens: output });
 });
 
 test.each<[string, (url: string, init: RequestInit) => Promise<unknown>, string | undefined]>([

@@ -106,12 +106,13 @@ export class UsageLedger {
 
   get attemptCount(): number { return this.attempts.length; }
 
-  /** Counts for the attempts after the first `start`. An unobserved or overflowed sum is null. */
+  /** Counts for the attempts after the first `start`. A sum that does not cover every one of them is null, never partial. */
   totalsSince(start: number) {
     return this.observe(() => {
       const { attempts, metrics } = this.aggregate(this.attempts.slice(start));
-      return { requests: attempts, input_tokens: metrics.prompt_tokens.observed_sum,
-        cached_input_tokens: metrics.cached_input_tokens.observed_sum, output_tokens: metrics.completion_tokens.observed_sum };
+      const whole = ({ complete, observed_sum }: MetricAggregate) => complete ? observed_sum : null;
+      return { requests: attempts, input_tokens: whole(metrics.prompt_tokens),
+        cached_input_tokens: whole(metrics.cached_input_tokens), output_tokens: whole(metrics.completion_tokens) };
     }) ?? { requests: null, input_tokens: null, cached_input_tokens: null, output_tokens: null };
   }
 

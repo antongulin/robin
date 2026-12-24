@@ -656,7 +656,7 @@ most 10 seconds in all, counting both tries and reading the body.
 | `outcome` | `completed`, `failed`, `cancelled` or `refused` (below) |
 | `http_status` | With `refused`, the status that refused the account. With `failed`, the provider's HTTP status when there is one. Otherwise `null` |
 | `usage.requests` | LLM request attempts on this lease; `0` when none was sent |
-| `usage.input_tokens`, `usage.cached_input_tokens`, `usage.output_tokens` | Sums of what the provider reported for those attempts, or `null` when unknown. An attempt without usage adds nothing, so a sum can be partial |
+| `usage.input_tokens`, `usage.cached_input_tokens`, `usage.output_tokens` | Sums of what the provider reported for those attempts. Each is `null` when no request was sent, or when any request on the lease came back without that count or with one that is not final (a cut stream), so a sum is never partial. `input_tokens` is all input, cache reads and cache writes included, and `cached_input_tokens` is a part of it |
 | `usage.duration_ms` | Time since Robin received the lease |
 
 | Outcome | When |
