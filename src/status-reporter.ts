@@ -59,6 +59,12 @@ export class StatusReporter {
     this.schedule();
   }
 
+  /** The model that runs from now on, when it differs from the configured one. */
+  setModel(model: string): void {
+    this.options.model = model;
+    this.schedule();
+  }
+
   /** A one-off step outside the agent loop (snapshot download, fallback notice, JSON retry). */
   setStep(detail: string): void {
     this.step = detail;

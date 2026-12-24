@@ -3,6 +3,11 @@ name: Robin
 on:
   workflow_call:
     inputs:
+      llm-queue-url:
+        description: "Optional address of your own account queue service, which picks the LLM account (base URL, model and key) for one review at a time. An empty input falls back to the caller's ROBIN_QUEUE_URL repository or organization variable; with both empty it is off. Must be https, with no user info, query or fragment. See the protocol in docs/ADVANCED.md#account-queue-optional."
+        required: false
+        type: string
+        default: ""
       fail-on-high:
         description: "Fail the workflow when high severity issues are found."
         required: false
@@ -163,6 +168,7 @@ jobs:
           llm-api-key: ${{ secrets.LLM_API_KEY }}
           llm-base-url: ${{ secrets.LLM_BASE_URL }}
           model: ${{ secrets.LLM_MODEL }}
+          llm-queue-url: ${{ inputs.llm-queue-url || vars.ROBIN_QUEUE_URL }}
           fail-on-high: ${{ inputs.fail-on-high }}
           request-changes: ${{ inputs.request-changes }}
           max-diff-size: ${{ inputs.max-diff-size }}

@@ -111,6 +111,7 @@ user documentation; `skills/robin/` is the companion chat skill shipped for codi
 | `src/llm-client.ts`, `src/llm-retry.ts`, `src/llm-provider.ts` | LLM request shape, retries, provider detection |
 | `src/request-budget.ts` | Complete serialized-request estimate, typed preflight rejection and output reserve; guard before physical-attempt accounting |
 | `src/usage-report.ts` | Passive per-invocation physical-attempt ledger, safe metric coverage, isolated Actions/local reporting |
+| `src/account-queue.ts` | Optional account queue client: lease and release requests, signature, answer validation, one report per lease; protocol in `docs/ADVANCED.md` |
 | `src/repo-config.ts` | `.github/robin.yml` parsing and input-vs-config resolvers |
 | `src/agent-review.ts`, `src/review-tools.ts`, `src/repo-snapshot.ts` | Multi-turn agent review and its read-only tools |
 | `src/prompts/`, `src/review-parser.ts` | Review prompts, JSON schema, response parsing |
@@ -228,6 +229,14 @@ with removed groups added to `model_groups_omitted`. Preserve all other fields a
 counts; summary/local reports retain sanitized model metadata.
 Redact explicitly supplied credentials, including short keys. Keep the omitted-key
 input blank so the public `ollama` fallback sent to the SDK does not suppress report identifiers.
+
+**Account queue.** Off by default: without `llm-queue-url`, requests, logs, comments,
+retries and outputs are byte-for-byte what they are without the feature. Protocol version 1
+is a public contract. Send exactly one report per lease, mask a received key before any other
+use, and never log a raw error, the queue address, a key or the signature. A refused account
+moves at most once per run. Only `review.yml` adds the `ROBIN_QUEUE_URL` variable fallback.
+Process tests run the committed `dist/index.js`, so rebuild before `npm test`. See
+`docs/ADVANCED.md#account-queue-optional`.
 
 **Private assistant replay.** Preserve a provider-supplied string `reasoning_content`
 as private completion metadata, including empty strings and streamed string deltas.

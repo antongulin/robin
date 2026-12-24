@@ -35,10 +35,14 @@ const WORKFLOW_ONLY_INPUTS = new Set(["runner"]);
  * workflow posts comments. A default of true, or a string input with an empty default,
  * would start blocking existing callers' PRs.
  *
- * The string inputs below do defer: an empty default lets `.github/robin.yml` apply.
+ * The string inputs below do defer: an empty default lets `.github/robin.yml` apply
+ * (for llm-queue-url, the caller's ROBIN_QUEUE_URL variable).
  */
 const OMITTED_IS_FALSE_BOOLEAN = ["request-changes"] as const;
-const DEFER_STRING_EMPTY_DEFAULT = ["use-json-response-mode", "bot-review-policy", "bot-allowlist", "agent-mode", "max-diff-size", "agent-max-diff-size", "estimated-request-token-budget"] as const;
+const DEFER_STRING_EMPTY_DEFAULT = ["use-json-response-mode", "bot-review-policy", "bot-allowlist", "agent-mode", "max-diff-size", "agent-max-diff-size", "estimated-request-token-budget", "llm-queue-url"] as const;
+
+/** The one input not forwarded as is: a caller's repository variable alone turns the account queue on. */
+const QUEUE_URL_FORWARD = "llm-queue-url: ${{ inputs.llm-queue-url || vars.ROBIN_QUEUE_URL }}";
 
 function parseActionInputs(source: string): string[] {
   // Scope to the inputs: section so a future outputs: block cannot pollute parity.
@@ -159,7 +163,9 @@ describe("reusable review workflow", () => {
     expect(forwarded).toEqual(publicActionInputs().sort());
 
     for (const name of publicActionInputs()) {
-      expect(reviewWorkflow).toContain(`${name}: \${{ inputs.${name} }}`);
+      expect(reviewWorkflow).toContain(
+        name === "llm-queue-url" ? QUEUE_URL_FORWARD : `${name}: \${{ inputs.${name} }}`,
+      );
     }
   });
 
@@ -201,6 +207,8 @@ describe("reusable review workflow", () => {
     const agentActionInput = actionYml.match(/^  agent-mode:\n((?:    [^\n]*\n)+)/m)?.[1];
     expect(agentActionInput).toBeDefined();
     expect(agentActionInput).toContain('default: ""');
+    const queueActionInput = actionYml.match(/^  llm-queue-url:\n((?:    [^\n]*\n)+)/m)?.[1];
+    expect(queueActionInput).toContain('default: ""');
     expect(reviewWorkflow.match(/^          agent-mode: .+$/m)?.[0].trim()).toBe(
       "agent-mode: ${{ inputs.agent-mode }}",
     );
