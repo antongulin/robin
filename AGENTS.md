@@ -109,6 +109,7 @@ user documentation; `skills/robin/` is the companion chat skill shipped for codi
 | `src/main.ts` | Entry point: event/trigger policy, input parsing, orchestration |
 | `src/git-utils.ts`, `src/native-diff.ts`, `src/native-process.ts` | PR diff API, authenticated native Git fallback, and owned process-group lifecycle; see runner and coverage limits in `docs/ADVANCED.md` |
 | `src/llm-client.ts`, `src/llm-retry.ts`, `src/llm-provider.ts` | LLM request shape, retries, provider detection |
+| `src/llm-factory.ts`, `src/anthropic-client.ts` | Choice of the client for an endpoint; Claude through Anthropic's Messages API as a subclass of `LLMClient` |
 | `src/request-budget.ts` | Complete serialized-request estimate, typed preflight rejection and output reserve; guard before physical-attempt accounting |
 | `src/usage-report.ts` | Passive per-invocation physical-attempt ledger, safe metric coverage, isolated Actions/local reporting |
 | `src/repo-config.ts` | `.github/robin.yml` parsing and input-vs-config resolvers |
@@ -219,8 +220,8 @@ ends the run. See `docs/ADVANCED.md#investigation-and-limits`.
 
 **Usage reporting.** Keep accounting below both retry loops and observe before extraction or
 awaited stream progress. Pass phase context explicitly; never send it to the provider.
-Preserve unknown/nonfinal coverage and preceding attempts; cached/reasoning counts stay
-breakdowns. Reporting is passive and nonfatal, with allowlisted metadata only. Keep
+Preserve unknown/nonfinal coverage and preceding attempts; cached/cache-write/reasoning counts stay
+breakdowns, and `prompt_tokens` is all input, cache reads and writes included. Reporting is passive and nonfatal, with allowlisted metadata only. Keep
 `usage-report` action -> job -> workflow output wiring intact. `usage-report-path` is a
 same-job runner-local ledger, not a caller artifact. See `docs/ADVANCED.md#llm-usage-reports`.
 Only the action output omits model labels: `requested_model: null`, `model_groups: []`,
@@ -242,16 +243,28 @@ publish raw provider messages, including compatibility and tool-support errors.
 Empty-response logs and failure messages use known completion-reason labels or `unknown` for
 invalid values.
 Low-level SDK debug logging can expose raw payloads.
+`native_content` (Claude's own content blocks, with their thinking) follows the same privacy rules,
+and it is valid only behind the unedited history that produced it. Any code that rewrites earlier
+messages must drop it from every message it keeps (`withoutNativeContent` in `src/agent-review.ts`);
+Claude rejects thinking blocks behind an edited history.
 
 **Host-scoped provider handling.** A provider-specific request shape or error adaptation keys on
 that provider's official endpoint only (OpenCode Go `https://opencode.ai/zen/go/v1`, Mistral
-`https://api.mistral.ai/v1`); every other host keeps the default shape and today's SDK errors.
+`https://api.mistral.ai/v1`, Anthropic `https://api.anthropic.com/v1`); every other host keeps the default shape and today's SDK errors.
 Mistral error-body normalization (`normalizeMistralErrorBody`, applied through the client's SDK
 subclass) handles only 400/422 bodies of the form `{object:"error", message}`, never copies the
 `input` echo, and passes 429/5xx through. Array `content` is read from `text` parts only where the
 string or tool-call result would otherwise be empty; thinking parts are never published or kept as
 `reasoning_content`. `src/llm-mistral.test.ts` T2/T8 pin today's request bodies and SDK errors for
 non-Mistral hosts; keep them unedited.
+
+**Native provider APIs.** `createLLMClient` picks the client. A native client extends `LLMClient` and
+overrides only `prepareRequest`, `sendRequest` and `adjustRequest`; retries, progress, budget guard,
+usage ledger and cancellation stay in the base class. It returns usage in the chat-completions shape
+and errors that the shared rules in `src/llm-retry.ts` classify. For Claude: check request shapes
+against the current SDK types and Anthropic's docs, only append to a conversation, and change nothing
+in front of a cache marker between turns, or every later turn pays full price again.
+`src/anthropic-client.test.ts` pins the request shape and the append-only history.
 
 Installers preserve complete custom identity workflows (explicit token mappings, App
 token steps, or inherited secrets), including their refs, rather than reconstructing

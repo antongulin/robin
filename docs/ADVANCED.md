@@ -589,7 +589,7 @@ a preflight failure can also have zero attempts with `state: failed`. Events tha
 return before ledger creation, such as an unmatched trigger, publish no usage report.
 
 `metrics` contains `prompt_tokens`, `completion_tokens`, `total_tokens`,
-`cached_input_tokens` and `reasoning_tokens`. Each metric has:
+`cached_input_tokens`, `cache_write_input_tokens` and `reasoning_tokens`. Each metric has:
 
 | Field | Meaning |
 | --- | --- |
@@ -602,8 +602,11 @@ An explicit reported zero is valid. Missing usage, timeouts and failed requests 
 not mean zero tokens. A zero-dispatch failure has no known token sum and zero
 unknown dispatched attempts. Prompt, completion and reported total sum independently;
 Robin does not invent absent totals or reconcile provider inconsistencies. Cached
-input and reasoning are breakdowns (subsets of prompt and completion in OpenAI's
-contract); Robin never adds them again. Compatible providers may define these
+input, cache writes and reasoning are breakdowns (subsets of prompt and completion in
+OpenAI's contract); Robin never adds them again. Claude reports uncached input, cache reads
+and cache writes apart; for Claude, Robin adds them up in `prompt_tokens`, shows reads as
+`cached_input_tokens` and writes as `cache_write_input_tokens`. Most other providers do not
+report cache writes, so that metric stays unknown there. Compatible providers may define these
 fields differently. Totals do not establish dollars, OpenCode Go plan percentages,
 account-level attribution or review quality, and enforce no token budget.
 
@@ -807,7 +810,7 @@ or `llm-timeout-ms` plus 1 second, whichever is longer (about 10 minutes with th
 
 ### Provider notes
 
-Every provider is reached through the OpenAI chat-completions wire format. Robin
+Every provider except Anthropic is reached through the OpenAI chat-completions wire format. Robin
 normalizes the base URL (trailing slash, a pasted `/chat/completions` or `/messages`
 suffix, a missing `/v1` on the OpenAI and Anthropic hosts) and adjusts the request shape
 for the hosts below. Self-hosted and proxy URLs are passed through unchanged.
@@ -815,11 +818,35 @@ for the hosts below. Self-hosted and proxy URLs are passed through unchanged.
 | Provider | `LLM_BASE_URL` | Notes |
 | --- | --- | --- |
 | OpenAI | `https://api.openai.com/v1` | `reasoning-effort` is sent as OpenAI-native `reasoning_effort`. Reasoning models (`o1`, `o3`, `o4-mini`, `gpt-5*`, `codex-*`) are sent without `temperature` and with `max_completion_tokens` instead of `max_tokens`, because they reject both |
-| Anthropic (Claude) | `https://api.anthropic.com/v1` | Uses Anthropic's [OpenAI SDK compatibility](https://docs.anthropic.com/en/api/openai-sdk) endpoint with your regular Anthropic API key (`LLM_API_KEY`). `https://api.anthropic.com` without `/v1` is accepted. JSON mode sends Robin's review schema as a best-effort `response_format: json_schema`, but Anthropic's compatibility endpoint ignores `response_format` (guaranteed structured output requires the native Claude API), so the review relies on the prompt plus the markdown fallback parser. If a model rejects the field, Robin drops it and falls back the same way. Anthropic ignores reasoning controls — Robin sends none there and Claude picks its own thinking depth. `temperature` above `1` is capped by Anthropic |
+| Anthropic (Claude) | `https://api.anthropic.com/v1` | Uses Anthropic's own [Messages API](https://platform.claude.com/docs/en/api/messages) with your regular Anthropic API key (`LLM_API_KEY`). `https://api.anthropic.com` without `/v1` is accepted. See [Claude through the Messages API](#claude-through-the-messages-api) |
 | OpenRouter | `https://openrouter.ai/api/v1` | `reasoning-effort` uses the OpenRouter `reasoning: { effort, exclude }` object; router models get stall detection and provider fallbacks |
 | OpenCode Go | `https://opencode.ai/zen/go/v1` | Keep your existing `LLM_API_KEY` and provider settings; Robin supplies the required User-Agent and one UUID `x-opencode-session` per client run, reusing it across retries and turns. This is automatic only for the official Go endpoint. Configured effort uses top-level `reasoning_effort`; rejections surface without dropping it. See [OpenCode Go](https://opencode.ai/docs/go/#where-can-i-use-it) |
 | Mistral | `https://api.mistral.ai/v1` | Configured reasoning effort uses top-level `reasoning_effort`. Rejected values fall back once without it. For example, `deepseek-v4-1-flash-1017` accepted `none`, `low`, `high`, `xhigh`, and `max`, but rejected `medium` on 2026-11-22. Text parts supply the reply; thinking parts are never published. Tool-calling turns may receive no reasoning. |
 | Anything else (Groq, Ollama, vLLM, gateways) | provider URL | Default request shape; unsupported parameters are recovered as described below |
+
+### Claude through the Messages API
+
+With `LLM_BASE_URL` set to `https://api.anthropic.com/v1`, Robin uses Anthropic's official SDK and
+Messages API. Any other address, including a proxy or another Anthropic host, keeps the
+chat-completions format.
+
+- **Caching.** Agent mode marks the tools, system prompt, diff and growing conversation for Anthropic's
+  [prompt cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) (five-minute
+  lifetime, renewed by each turn). Later turns read the earlier input from the cache at a lower price.
+  Writing to the cache costs more than plain input, so a single-shot review and `/summary`, which send
+  their input once, do not use it. When Robin compacts a long conversation, the next turn writes the
+  changed part again.
+- **Effort.** `reasoning-effort` is sent as `output_config.effort`. Claude knows `low`, `medium`, `high`,
+  `xhigh` and `max`, and not every model accepts every level. A rejected value falls back once to the
+  model's default, with a warning in the log and the status comment. Unset sends nothing.
+- **Output.** The API requires an output limit: `max-output-tokens`, or 64000 when it is unset. Thinking
+  counts toward it. `llm-temperature` and JSON response mode have no effect: the API rejects sampling
+  parameters, and the review relies on the prompt and the fallback parser.
+- **Refusals.** When Claude declines a request, Robin reports
+  `The model refused this request (stop_reason=refusal, …)` and does not retry that request. In agent
+  mode the usual diff-only fallback still runs.
+- **Time limits.** Replies are streamed. `llm-timeout-ms` bounds the wait for the response to start, and a
+  response that sends no data for 5 minutes ends the attempt.
 
 ### Models that reject request parameters
 
@@ -919,8 +946,8 @@ The request shape depends on `LLM_BASE_URL`:
   `reasoning` object. Robin retains any configured effort across retries. If Go rejects it,
   the error surfaces instead of retrying without effort. Main Zen, other hosts, HTTP URLs,
   and nondefault ports use the generic shape below.
-- `api.anthropic.com`: nothing is sent — Anthropic's compatibility endpoint ignores
-  reasoning controls and Claude decides its own thinking depth. Robin logs this once.
+- Official `https://api.anthropic.com/v1` endpoint: Claude's own `output_config: { effort: "<value>" }`.
+  Other Anthropic hosts and paths get nothing, because the OpenAI-compatible endpoint ignores it.
 - Everything else: OpenRouter-style `reasoning: { effort: "<value>", exclude: true }` —
   Robin requests exclusion of hidden reasoning. Providers that expect a different native
   parameter reject it, and the fallback below then runs the review without reasoning controls.

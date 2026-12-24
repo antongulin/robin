@@ -228,7 +228,7 @@ A nonblank workflow/action input overrides this file; change an existing `agent-
 ## LLM usage reports
 
 Open the **LLM usage** section of the Actions job summary to see provider-reported
-prompt, completion, cached-input and reasoning tokens across the invocation. Robin
+prompt, completion, cached-input, cache-write and reasoning tokens across the invocation. Robin
 counts physical requests, including retries, compaction and diff-only fallback.
 Missing or interrupted usage stays unknown; known sums can be partial.
 
@@ -386,12 +386,12 @@ offer it as a separate next step. Source: [skills/robin/SKILL.md](skills/robin/S
 | --- | --- | --- |
 | **OpenRouter (free)** | `https://openrouter.ai/api/v1` | `openrouter/free` |
 | OpenAI | `https://api.openai.com/v1` | `gpt-4o`, `gpt-5-mini`, `o4-mini` |
-| Anthropic (Claude) | `https://api.anthropic.com/v1` | `claude-sonnet-4-5` |
+| Anthropic (Claude) | `https://api.anthropic.com/v1` | `claude-opus-5-6` |
 | OpenCode Go | `https://opencode.ai/zen/go/v1` | a model ID supported by OpenCode Go |
 | Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` |
 | Ollama (your server) | `http://YOUR_SERVER:11434/v1` | `llama3.2` |
 
-Anthropic works through its OpenAI-compatible endpoint with your regular Anthropic API key; pasting `https://api.anthropic.com` without `/v1` is fine too. Keep your existing OpenCode Go `LLM_API_KEY` and provider settings; Robin supplies the required User-Agent and a stable session ID automatically when the official Go endpoint is configured. For OpenCode Go with `deepseek-v4.1-flash`, set `reasoning-effort: max` in `.github/robin.yml` to send top-level `reasoning_effort: "max"`. Go rejections surface as errors; Robin keeps the configured effort on retries. For Mistral (`https://api.mistral.ai/v1`), Robin sends a configured effort as native `reasoning_effort` and reads the reply's text parts; thinking parts are never published. OpenAI reasoning models (`o1`/`o3`/`o4-mini`, `gpt-5*`, `codex-*`) are sent without `temperature` and with `max_completion_tokens` automatically. See [Provider notes](docs/ADVANCED.md#provider-notes).
+Anthropic works through its own Messages API with your regular Anthropic API key; pasting `https://api.anthropic.com` without `/v1` is fine too. Agent mode caches the repeated input, and `reasoning-effort` sets Claude's effort (`low` to `max`). See [Claude through the Messages API](docs/ADVANCED.md#claude-through-the-messages-api). Keep your existing OpenCode Go `LLM_API_KEY` and provider settings; Robin supplies the required User-Agent and a stable session ID automatically when the official Go endpoint is configured. For OpenCode Go with `deepseek-v4.1-flash`, set `reasoning-effort: max` in `.github/robin.yml` to send top-level `reasoning_effort: "max"`. Go rejections surface as errors; Robin keeps the configured effort on retries. For Mistral (`https://api.mistral.ai/v1`), Robin sends a configured effort as native `reasoning_effort` and reads the reply's text parts; thinking parts are never published. OpenAI reasoning models (`o1`/`o3`/`o4-mini`, `gpt-5*`, `codex-*`) are sent without `temperature` and with `max_completion_tokens` automatically. See [Provider notes](docs/ADVANCED.md#provider-notes).
 
 GitHub’s servers cannot reach `localhost` on your laptop. For Ollama at home, use a public server, a tunnel, or a [self-hosted runner](docs/ADVANCED.md#save-github-actions-minutes).
 
