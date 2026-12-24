@@ -43,7 +43,7 @@ const interrupted = (start: string, error?: Error) => stream(new ReadableStream(
   pull(controller) { return error ? controller.error(error) : new Promise(() => undefined); },
 }));
 
-function offline(handler: Handler, options: { effort?: string; cap?: number; timeoutMs?: number; budget?: number; baseUrl?: string } = {}) {
+function offline(handler: Handler, options: { effort?: string; cap?: number; timeoutMs?: number; budget?: number; baseUrl?: string; leased?: boolean } = {}) {
   const requests: Wire[] = [];
   globalThis.fetch = (async (url: unknown, init: RequestInit = {}) => {
     const wire = { url: String(url), headers: new Headers(init.headers), body: JSON.parse(String(init.body)) };
@@ -53,8 +53,8 @@ function offline(handler: Handler, options: { effort?: string; cap?: number; tim
   const ledger = new UsageLedger([KEY]);
   ledger.configure({ requested_effort: { state: options.effort ? "configured" : "unset", value: options.effort ?? null } });
   const client = createLLMClient(options.baseUrl ?? "https://api.anthropic.com/v1", KEY, "claude-opus-5-6", options.cap,
-    options.timeoutMs, undefined, undefined, undefined, options.effort, ledger, options.budget);
-  return { client, requests, attempts: () => ledger.report().full.ledger, metrics: () => ledger.report().compact.metrics };
+    options.timeoutMs, undefined, undefined, undefined, options.effort, ledger, options.budget, options.leased);
+  return { client, requests, totals: () => ledger.totalsSince(0), attempts: () => ledger.report().full.ledger, metrics: () => ledger.report().compact.metrics };
 }
 
 const logs = () => [core.info, core.warning, core.error].flatMap(log => jest.mocked(log).mock.calls.map(([line]) => String(line))).join("\n");
@@ -203,6 +203,40 @@ describe("failures", () => {
     await expect(client.chatCompletion("system", "user")).rejects.toThrow("Provider authentication failed (HTTP 401)");
     expect(requests).toHaveLength(1);
     expect(logs()).not.toContain(KEY);
+  });
+
+  test.each([
+    "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+    "You have reached your specified API usage limits. You will regain access on 2030-01-01 at 00:00 UTC.",
+    "You have reached your specified workspace API usage limits. You will regain access on 2030-01-01 at 00:00 UTC.",
+  ])("a used-up account refuses a leased client and nobody else: %s", async message => {
+    const refuse = () => failure(400, "invalid_request_error", message);
+    const leased = offline(refuse, { effort: "low", leased: true });
+    const first = await leased.client.chatCompletion("system", "user").catch(error => error);
+    expect(first).toBeInstanceOf(LLMRequestError);
+    await expect(leased.client.chatCompletion("system", "user")).rejects.toBe(first);
+    expect(leased.client.refusedStatus).toBe(400);
+    expect(leased.requests).toHaveLength(1);
+    expect(leased.totals()).toEqual({ requests: 1, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 });
+
+    const own = offline(refuse, { effort: "low" });
+    await expect(own.client.chatCompletion("system", "user")).rejects.toThrow(first.message);
+    await expect(own.client.chatCompletion("system", "user")).rejects.toThrow(first.message);
+    expect(own.client.refusedStatus).toBeUndefined();
+    expect(own.requests).toHaveLength(2);
+  });
+
+  test("a leased 400 about the request itself is no refusal", async () => {
+    const { client } = offline(() => failure(400, "invalid_request_error", "max_tokens: Field required"), { leased: true });
+    await expect(client.chatCompletion("system", "user")).rejects.toThrow("HTTP 400");
+    expect(client.refusedStatus).toBeUndefined();
+  });
+
+  test("a rate limit after the reply started leaves the queue's token counts unknown, not 0", async () => {
+    const { client, totals } = offline((_wire, index) => index === 0
+      ? stream(sseStart() + sseError("rate_limit_error", "slow")) : reply(text("ok")), { leased: true });
+    await client.chatCompletion("system", "user");
+    expect(totals()).toEqual({ requests: 2, input_tokens: null, cached_input_tokens: null, output_tokens: null });
   });
 
   test("a rate limit waits for Retry-After", async () => {

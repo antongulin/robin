@@ -28,7 +28,11 @@ const toolTurn = (id: string, name: string, input: object, usage: object) =>
 const usage = (input_tokens: number, cache_read_input_tokens: number, cache_creation_input_tokens: number) =>
   ({ input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens: 10 });
 
-async function execute(replies: object[], command = "review") {
+const QUEUE = "https://queue.invalid/robin";
+const LEASE = { lease_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", account: "account-a", base_url: "https://api.anthropic.com/v1",
+  model: "claude-opus-5-6", api_key: "synthetic-leased-key", expires_at: "2030-01-01T00:00:00Z", reasoning_effort: "low" };
+
+async function execute(replies: object[], command = "review", extraInputs: Record<string, string> = {}) {
   const root = await mkdtemp(join(tmpdir(), "robin-anthropic-"));
   await mkdir(join(root, "src"));
   await writeFile(join(root, "src/context.ts"), `// ${CONTEXT}\n`);
@@ -46,8 +50,14 @@ async function execute(replies: object[], command = "review") {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   const realFetch = globalThis.fetch;
-  globalThis.fetch = ((url: unknown, init?: RequestInit) =>
-    realFetch(String(url).replace("https://api.anthropic.com", `http://127.0.0.1:${port}`), init)) as typeof fetch;
+  const queueCalls: { path: string; body: Record<string, any> }[] = [];
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    if (String(url).startsWith(QUEUE)) {
+      queueCalls.push({ path: String(url).slice(QUEUE.length), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify(LEASE));
+    }
+    return realFetch(String(url).replace("https://api.anthropic.com", `http://127.0.0.1:${port}`), init);
+  }) as typeof fetch;
 
   const summary = command === "summary";
   (github.context as any).eventName = summary ? "issue_comment" : "pull_request";
@@ -71,7 +81,7 @@ async function execute(replies: object[], command = "review") {
     },
   } as any);
   const inputs: Record<string, string> = { "github-token": "synthetic-github-key", "llm-api-key": "synthetic-anthropic-key",
-    "llm-base-url": "https://api.anthropic.com/v1", model: "claude-opus-5-6", "reasoning-effort": "low" };
+    "llm-base-url": "https://api.anthropic.com/v1", model: "claude-opus-5-6", "reasoning-effort": "low", ...extraInputs };
   jest.mocked(core.getInput).mockImplementation(name => inputs[name] || "");
   jest.mocked(core.getBooleanInput).mockReturnValue(false);
   jest.mocked(core.summary.addRaw).mockReturnValue(core.summary);
@@ -84,7 +94,7 @@ async function execute(replies: object[], command = "review") {
     const visible = JSON.stringify([createReview.mock.calls, createComment.mock.calls, updateComment.mock.calls,
       jest.mocked(core.info).mock.calls, jest.mocked(core.warning).mock.calls, jest.mocked(core.error).mock.calls, report]);
     await rm(join(output("usage-report-path"), ".."), { recursive: true, force: true });
-    return { requests, createReview, report, visible, lastStatus: updateComment.mock.calls.at(-1)?.[0].body as string };
+    return { requests, queueCalls, createReview, report, visible, lastStatus: updateComment.mock.calls.at(-1)?.[0].body as string };
   } finally {
     globalThis.fetch = realFetch;
     for (const [signal, previous] of signals) {
@@ -121,6 +131,21 @@ test("agent mode reviews over two tool turns and reports cache reads and writes"
   expect(sums).toMatchObject({ prompt_tokens: 3515, cached_input_tokens: 2200, cache_write_input_tokens: 1300, completion_tokens: 30, total_tokens: 3545 });
   expect(report).toMatchObject({ provider: "anthropic", state: "completed", agent_activity: { turns: 3, tool_calls: 2, compactions: 0 } });
   expect(visible).not.toMatch(/PRIVATE_t|synthetic-anthropic-key/);
+});
+
+test("a leased Claude account gets its cache reads and writes counted in the queue's input tokens", async () => {
+  const { requests, queueCalls, visible } = await execute([
+    toolTurn("t1", "read_file", { path: "src/context.ts" }, usage(5, 0, 1000)),
+    toolTurn("t2", "grep", { pattern: "CONTEXT" }, usage(5, 1000, 200)),
+    { content: [{ type: "text", text: '{"summary":"ok","high":[],"medium":[],"low":[],"suggestions":[]}' }], usage: usage(5, 1200, 100) },
+  ], "review", { "llm-queue-url": QUEUE });
+
+  expect(requests).toHaveLength(3);
+  expect(queueCalls.map(({ path }) => path)).toEqual(["/v1/lease", "/v1/release"]);
+  // 15 uncached + 2200 read from the cache + 1300 written to it.
+  expect(queueCalls[1].body).toMatchObject({ lease_id: LEASE.lease_id, outcome: "completed", http_status: null,
+    usage: { requests: 3, input_tokens: 3515, cached_input_tokens: 2200, output_tokens: 30 } });
+  expect(visible).not.toContain(LEASE.api_key);
 });
 
 test("a refusal fails the run with its reason instead of posting an empty review", async () => {

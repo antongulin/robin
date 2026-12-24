@@ -211,11 +211,13 @@ export class UsageLedger {
 
   captureError(record: UsageAttempt | undefined, error: unknown): void {
     this.observe(() => {
+      // A reply that had started already used its input, whatever error ended it.
+      const started = record !== undefined && record.usage.prompt_tokens.value !== null;
       // SDK-preserved envelope only. Do not inspect or serialize arbitrary error/body fields.
       const envelope = (error as { error?: { usage?: unknown } } | null)?.error;
       if (envelope?.usage !== undefined) this.capture(record, { usage: envelope.usage });
       const status = Number((error as { status?: unknown } | null)?.status);
-      if (record && status >= 400 && status <= 499) this.refused.add(record);
+      if (record && !started && status >= 400 && status <= 499) this.refused.add(record);
     });
   }
 

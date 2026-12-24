@@ -3308,18 +3308,20 @@ function isRateLimitError(error) {
     }
     return false;
 }
+/** Anthropic reports used-up credit and a spend limit of your own as a 400 that only its text tells apart. */
+const ACCOUNT_LIMIT_TEXT = /credit balance is too low|reached your (?:specified )?(?:workspace )?API usage limits/i;
 /**
- * The 401, 402 or 403 with which a provider refuses the account itself, through the same bounded,
- * cycle-safe cause walk: a router stall wrapper hides the native status in `cause`.
+ * The 401, 402, 403 or account-limit 400 with which a provider refuses the account itself, through
+ * the same bounded, cycle-safe cause walk: a router stall wrapper hides the native status in `cause`.
  */
 function accountRefusalStatus(error) {
-    return causeStatus(error, [401, 402, 403]);
+    return causeStatus(error, [401, 402, 403]) ?? causeStatus(error, [400], ACCOUNT_LIMIT_TEXT);
 }
 /** Any 429, including one that names a used-up quota and so is not `isRateLimitError`. */
 function has429Status(error) {
     return causeStatus(error, [429]) !== undefined;
 }
-function causeStatus(error, wanted) {
+function causeStatus(error, wanted, text = /(?:)/) {
     const seen = new Set();
     let current = error;
     for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
@@ -3327,7 +3329,7 @@ function causeStatus(error, wanted) {
             return undefined;
         seen.add(current);
         const status = Number(current.status);
-        if (wanted.includes(status))
+        if (wanted.includes(status) && text.test(errorMessage(current)))
             return status;
         current = current.cause;
     }
@@ -6633,12 +6635,14 @@ class UsageLedger {
     }
     captureError(record, error) {
         this.observe(() => {
+            // A reply that had started already used its input, whatever error ended it.
+            const started = record !== undefined && record.usage.prompt_tokens.value !== null;
             // SDK-preserved envelope only. Do not inspect or serialize arbitrary error/body fields.
             const envelope = error?.error;
             if (envelope?.usage !== undefined)
                 this.capture(record, { usage: envelope.usage });
             const status = Number(error?.status);
-            if (record && status >= 400 && status <= 499)
+            if (record && !started && status >= 400 && status <= 499)
                 this.refused.add(record);
         });
     }

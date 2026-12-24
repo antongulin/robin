@@ -194,3 +194,41 @@ test("AQ36 a 429 before the first chunk of a stream costs nothing", async () => 
 
   expect(usage.totalsSince(0)).toEqual({ requests: 2, ...exact });
 });
+
+test.each([
+  "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+  "You have reached your specified API usage limits. You will regain access on 2030-01-01 at 00:00 UTC.",
+  "You have reached your specified workspace API usage limits. You will regain access on 2030-01-01 at 00:00 UTC.",
+])("a leased 400 that names a used-up account counts as refused: %s", async (message) => {
+  const refusal = () => Object.assign(new Error(`400 ${message}`), { status: 400 });
+  const { client, create } = setup();
+  create.mockRejectedValue(refusal());
+
+  const first = await settle(client);
+
+  expect(first).toBeInstanceOf(LLMRequestError);
+  expect(await settle(client)).toBe(first);
+  expect(client.refusedStatus).toBe(400);
+  expect(create).toHaveBeenCalledTimes(1);
+
+  const unleased = setup(false);
+  unleased.create.mockRejectedValue(refusal());
+  const error = await settle(unleased.client);
+  await settle(unleased.client);
+  expect((error as Error).message).toBe((first as Error).message);
+  expect(unleased.client.refusedStatus).toBeUndefined();
+  expect(unleased.create).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  [400, "max_tokens: 200000 is above the limits of this model"],
+  [400, "prompt is too long: 1200000 tokens > 1000000 maximum"],
+  [500, "Your credit balance is too low to access the Anthropic API."],
+])("a leased %i with another meaning is not a refusal: %s", async (status, message) => {
+  const { client, create } = setup();
+  create.mockRejectedValue(Object.assign(new Error(`${status} ${message}`), { status }));
+
+  await expect(settle(client)).resolves.toBeInstanceOf(LLMRequestError);
+
+  expect(client.refusedStatus).toBeUndefined();
+});

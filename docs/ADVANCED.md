@@ -568,9 +568,9 @@ headers:
 | `x-robin-timestamp` | Unix time in seconds |
 | `x-robin-signature` | `v1=` followed by the hex HMAC-SHA256 of `<timestamp>\nPOST\n<path>\n<raw body>` |
 
-The HMAC key is the `llm-api-key` value as UTF-8. `<path>` is the path of the full request
-URL, including any path in your address. `\n` is one newline byte, and nothing follows the
-body. A retry gets a new timestamp and signature.
+The HMAC key is the `llm-api-key` value as UTF-8, without any spaces or line breaks around it.
+`<path>` is the path of the full request URL, including any path in your address. `\n` is one
+newline byte, and nothing follows the body. A retry gets a new timestamp and signature.
 
 Example with the key `fixture-signing-key` and the address
 `https://queue.example.com/robin`:
@@ -688,8 +688,9 @@ and when the job is cancelled. Some leases get no report, so let leases expire:
 
 ### Refused accounts
 
-A leased account counts as refused when it answers `401`, `402` or `403`. Robin stops that
-call at once. It also counts as refused when a call ends on a `429`:
+A leased account counts as refused when it answers `401`, `402` or `403`, or a `400` whose text
+says that the credit balance is too low or that you reached your API usage limits, as Claude does.
+Robin stops that call at once. It also counts as refused when a call ends on a `429`:
 
 - after 2 minutes of `429` answers in a row, counted across the review's calls (waits follow the
   [rate-limit schedule](#review-timing), cut off at that limit);
@@ -1025,8 +1026,9 @@ chat-completions format.
   [prompt cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) (five-minute
   lifetime, renewed by each turn). Later turns read the earlier input from the cache at a lower price.
   Writing to the cache costs more than plain input, so a single-shot review and `/summary`, which send
-  their input once, do not use it. When Robin compacts a long conversation, the next turn writes the
-  changed part again.
+  their input once, do not use it. When Robin trims old tool results, the next turn writes the
+  conversation from the first changed message again. After a compaction it writes everything but the
+  tools and system prompt again.
 - **Effort.** `reasoning-effort` is sent as `output_config.effort`. Claude knows `low`, `medium`, `high`,
   `xhigh` and `max`, and not every model accepts every level. A rejected value falls back once to the
   model's default, with a warning in the log and the status comment. Unset sends nothing.
