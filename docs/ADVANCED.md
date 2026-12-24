@@ -308,6 +308,7 @@ Available on the [direct action](../action.yml) and the [reusable workflow](../.
 | `llm-api-key` / `LLM_API_KEY` | Direct action: blank, using public `ollama` placeholder | Provider API key; the reusable workflow requires the secret |
 | `llm-base-url` / `LLM_BASE_URL` | — | OpenAI-compatible base URL (required) |
 | `model` / `LLM_MODEL` | — | Model name (required) |
+| `llm-queue-url` | empty (off; the standard workflow then uses the `ROBIN_QUEUE_URL` variable) | Address of your own service that picks the LLM account for each review. See [Account queue](#account-queue-optional) |
 | `fail-on-high` | `false` | Fail the check if high-severity issues are found |
 | `request-changes` | Standard workflow: `false`. Direct action step: empty (repo config, then `true`) | `true` submits a blocking REQUEST_CHANGES review on high findings; `false` posts a non-blocking COMMENT (advisor mode). In the standard workflow, set it under `with:`; `.github/robin.yml` cannot change it there |
 | `max-diff-size` | empty (base config, then `500000`) | Max diff characters for a single-shot review or `/summary`, after path filters. A larger filtered diff fails before the model request with its observed size and this limit |
@@ -525,6 +526,187 @@ and compaction statistics describe the investigation; they are not total request
 cost analytics, a whole-run token ceiling or a measure of review quality. Retries,
 compaction and a fallback can add requests beyond the reported investigation turns.
 
+## Account queue (optional)
+
+This is for people who run Robin in many repositories and have several LLM accounts. You
+write a small HTTPS service that picks the account for one review at a time. Robin asks it
+for a base URL, model and key at the start, and reports how the lease ended. Robin ships no
+such service; this section is the protocol (version 1) for building one.
+
+Without the setting, nothing changes. When the service gives nothing, Robin uses its own
+`llm-api-key`, `llm-base-url` and `model`, so those stay required.
+
+### Turning it on
+
+With the standard reusable workflow, set a repository or organization variable named
+`ROBIN_QUEUE_URL` (**Settings -> Secrets and variables -> Actions -> Variables**). The caller
+file needs no change. The `llm-queue-url` input wins over the variable:
+
+```yaml
+with:
+  llm-queue-url: https://queue.example.com/robin
+```
+
+The input works on its own. A direct action step does not read the variable, so pass it
+there, for example `llm-queue-url: ${{ vars.ROBIN_QUEUE_URL }}`.
+
+The address must be `https`, with no user info and no `?` or `#`. It may have a path, such
+as `/robin`. Robin refuses any other address, logs why and uses its own inputs.
+
+The `llm-api-key` input is also the signing key, so your service must know its value. With no
+`llm-api-key`, Robin asks nothing and logs one line that says so.
+
+### Requests and signature
+
+Robin sends two kinds of `POST` with a JSON body: `<address>/v1/lease` and
+`<address>/v1/release`. Trailing slashes on the address are dropped. Each request has these
+headers:
+
+| Header | Value |
+| --- | --- |
+| `content-type` | `application/json` |
+| `x-robin-timestamp` | Unix time in seconds |
+| `x-robin-signature` | `v1=` followed by the hex HMAC-SHA256 of `<timestamp>\nPOST\n<path>\n<raw body>` |
+
+The HMAC key is the `llm-api-key` value as UTF-8. `<path>` is the path of the full request
+URL, including any path in your address. `\n` is one newline byte, and nothing follows the
+body. A retry gets a new timestamp and signature.
+
+Example with the key `fixture-signing-key` and the address
+`https://queue.example.com/robin`:
+
+```bash
+BODY='{"version":1,"repository":"owner/repo","pr_number":12,"run_id":"123","run_attempt":"1","command":"review","robin_version":"2.14.0","exclude":[]}'
+printf '%s\nPOST\n%s\n%s' 1700000000 /robin/v1/lease "$BODY" \
+  | openssl dgst -sha256 -hmac 'fixture-signing-key'
+```
+
+The result is `fb96b586ebeaf8d1874dfc2263cf743367f9e20e756cb8d6eb5761cc19dd42d1`, so the
+header is `x-robin-signature: v1=fb96b586ebeaf8d1874dfc2263cf743367f9e20e756cb8d6eb5761cc19dd42d1`.
+
+Your service should compute the signature over the bytes it received, compare it in constant
+time and reject old timestamps.
+
+### Lease
+
+`POST <address>/v1/lease`:
+
+```json
+{"version":1,"repository":"owner/repo","pr_number":12,"run_id":"123","run_attempt":"1","command":"review","robin_version":"2.14.0","exclude":[]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Protocol version, `1` |
+| `repository` | `owner/name` of the repository under review |
+| `pr_number` | Pull request number (a number) |
+| `run_id`, `run_attempt` | GitHub Actions run ID and attempt (strings) |
+| `command` | `review` or `summary` |
+| `robin_version` | The running Robin version, or `unknown` |
+| `exclude` | Lease ids this run gave back as `refused`, in order. Do not lease those again to this run |
+
+To grant a lease, answer `200`:
+
+```json
+{"lease_id":"0b6f6c1e-3f5a-4d0e-9a57-2c1f4b8e7d31","account":"account-a","base_url":"https://llm.example.com/v1","model":"model-a","api_key":"leased-key","expires_at":"2027-01-01T12:00:00Z"}
+```
+
+| Field | Must be |
+| --- | --- |
+| `lease_id` | A UUID that is not in `exclude` |
+| `account` | 1 to 128 characters, no control characters. A name for your records and the run log |
+| `base_url` | An `https` URL with no user info, in printable ASCII without spaces |
+| `model` | 1 to 256 characters, not blank, no control characters |
+| `api_key` | Printable ASCII without spaces, not empty |
+| `expires_at` | A date and time, for example ISO 8601. Robin checks that it parses and does not use it |
+
+The three values replace `llm-base-url`, `llm-api-key` and `model` for the whole review.
+Robin treats them like the inputs, including provider detection from the base URL. All other
+settings stay. The run log shows the leased base URL, the account name and the model, and the
+pull request comment shows the model. None of these are masked.
+
+| Answer | What Robin does |
+| --- | --- |
+| `200` with every field valid | Runs the review on the lease |
+| `204` (nothing free) | Uses its own inputs |
+| A `5xx` or a network error | Retries once, immediately; if that fails too, uses its own inputs |
+| No complete answer in time | Uses its own inputs, without a retry |
+| Anything else, including a redirect or a `200` that does not match the table above | Uses its own inputs. No release follows |
+
+Each time Robin falls back to its own inputs, it logs one line that says why. Asking takes at
+most 10 seconds in all, counting both tries and reading the body.
+
+### Release
+
+`POST <address>/v1/release`:
+
+```json
+{"version":1,"lease_id":"0b6f6c1e-3f5a-4d0e-9a57-2c1f4b8e7d31","outcome":"completed","http_status":null,"usage":{"requests":9,"input_tokens":200000,"cached_input_tokens":149000,"output_tokens":54000,"duration_ms":180000}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Protocol version, `1` |
+| `lease_id` | The lease that ended |
+| `outcome` | `completed`, `failed`, `cancelled` or `refused` (below) |
+| `http_status` | With `refused`, the status that refused the account. With `failed`, the provider's HTTP status when there is one. Otherwise `null` |
+| `usage.requests` | LLM request attempts on this lease; `0` when none was sent |
+| `usage.input_tokens`, `usage.cached_input_tokens`, `usage.output_tokens` | Sums of what the provider reported for those attempts, or `null` when unknown. An attempt without usage adds nothing, so a sum can be partial |
+| `usage.duration_ms` | Time since Robin received the lease |
+
+| Outcome | When |
+| --- | --- |
+| `completed` | The run got to its end. A `fail-on-high` failure is still `completed` |
+| `failed` | The run stopped on an error, from the provider, GitHub or Robin |
+| `cancelled` | The job was cancelled |
+| `refused` | The leased account refused the call (below) |
+
+Any `2xx` answer accepts the report, and Robin ignores the body. It sends one `POST`, without
+a retry, and waits at most 5 seconds. A failed report logs a warning and never changes the
+result of the review.
+
+### When Robin asks and reports
+
+Robin asks only when it is about to call the model: after every decision to skip, and right
+before it builds the LLM client. It also does not ask when the filtered diff is already too
+large for its cap (`max-diff-size`, or `agent-max-diff-size` in agent mode).
+
+Robin reports once per lease: at the end of the run, on an error, when the account is refused,
+and when the job is cancelled. Some leases get no report, so let leases expire:
+
+- The runner is lost or the process is killed before the report is sent.
+- The job is cancelled while Robin is asking. Robin waits at most 3 seconds for the answer,
+  and a lease granted after that is not reported.
+- Your service granted a lease, but Robin did not receive a valid answer (a lost or late
+  answer, or one that does not match).
+
+### Refused accounts
+
+A leased account counts as refused when it answers `401`, `402` or `403`. Robin stops that
+call at once. It also counts as refused when a call ends on a `429`:
+
+- after 2 minutes of `429` answers in a row (waits follow the
+  [rate-limit schedule](#review-timing), cut off at that limit);
+- after Robin's short retries, when the `429` names a used-up quota such as
+  `insufficient_quota`;
+- or when Robin's attempts run out first.
+
+Robin then reports `refused`, asks once more with that lease in `exclude`, and starts the
+review again on the new lease, or on its own inputs when nothing is free. It moves at most
+once per run. A refusal of the second lease is reported as `refused` too and ends the run as
+an ordinary provider error. Without a lease, rate limits and errors behave as before.
+
+### Safety
+
+- The service decides where your diff, and in agent mode your repository files, are sent.
+  Use only a service you control or trust.
+- `llm-api-key` signs the requests and is never sent to the service.
+- Both the service address and the leased `base_url` must be `https` without user info.
+- Redirects are not followed on the two calls to the service. Model requests behave as they
+  do without a queue.
+- Robin masks the received key with `core.setSecret` before doing anything else with it, and
+  strips it from usage reports. No log line or comment shows a key or a signature.
+
 ## LLM usage reports
 
 Robin records metadata at each physical SDK dispatch, below its outer and
@@ -533,6 +715,8 @@ response, truncation, compaction failure, parsing/posting error or diff-only fal
 ends or changes the review. `/summary` has its own phase. Accounting does not change
 request parameters, effort, output limits, retries, character caps or the verdict.
 It does not request extra usage chunks from providers that omit them.
+With a lease from the [account queue](#account-queue-optional), `requested_model` names the
+leased model and the received key is stripped like the configured ones.
 
 ### Outputs and retention
 
