@@ -244,8 +244,8 @@ invalid values.
 Low-level SDK debug logging can expose raw payloads.
 
 **Host-scoped provider handling.** A provider-specific request shape or error adaptation keys on
-that provider's official endpoint only (OpenCode Go `https://opencode.ai/zen/go/v1`, Mistral
-`https://api.mistral.ai/v1`); every other host keeps the default shape and today's SDK errors.
+that provider's official endpoint only (OpenCode Go `https://opencode.ai/zen/go/v1`, OpenCode
+pay-as-you-go `https://opencode.ai/zen/v1`, Mistral `https://api.mistral.ai/v1`); every other host keeps the default shape and today's SDK errors.
 Mistral error-body normalization (`normalizeMistralErrorBody`, applied through the client's SDK
 subclass) handles only 400/422 bodies of the form `{object:"error", message}`, never copies the
 `input` echo, and passes 429/5xx through. Array `content` is read from `text` parts only where the
