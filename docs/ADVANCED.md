@@ -1102,10 +1102,12 @@ and unrelated validation errors do not trigger this path.
 
 Some providers support only `tool_choice: "auto"` (Meta's Muse Ember is one). They reject
 the agent's final request, which sends `tool_choice: "none"`, with a 400 or 422 that names
-`tool_choice`. Robin logs a warning and sends that request once more without `tools` and
-`tool_choice`, and keeps that shape for later no-tools requests of the run, such as the final
-answer repair. Turns that may call tools do not change. The input of the extra request may not
-be read from the provider's cache.
+`tool_choice`. Others accept `"none"`, but answer 400 when the model calls a tool anyway (Groq:
+`Tool choice is none, but model called a tool`). In both cases Robin logs a warning and sends
+that request once more without `tools` and `tool_choice`, and keeps that shape for later
+no-tools requests of the run, such as the final answer repair. If that request fails too, the
+usual diff-only fallback runs. Turns that may call tools do not change. The input of the extra
+request may not be read from the provider's cache.
 
 ### Models that require a fixed temperature
 

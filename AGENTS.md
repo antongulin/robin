@@ -217,7 +217,9 @@ the repair counts one agent turn in `turns` (usage: `forced-final` phase, next
 never advances the progress turn number, and logs
 exactly one decision line starting with `Final review repair` (the failure case is the
 warning `Final review repair failed (...)`). A caller cancellation during the repair still
-ends the run. A rejected `tool_choice: "none"` (400/422 naming it) is re-sent once
+ends the run. A rejected `tool_choice: "none"` (400/422 naming it, or saying that the model
+called a tool although the tool choice is none, matched by that wording because Groq's code
+`tool_use_failed` also covers other failures) is re-sent once
 without `tools` and `tool_choice`, and later no-tools requests of that client keep that shape
 (`performRequest` leaves both out for every request format; the Claude client does not detect
 the rejection, because its API accepts `none`); turns that may call tools are unchanged. See
