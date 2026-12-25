@@ -1300,6 +1300,73 @@ describe("LLMClient providers that reject tool_choice none", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  // Shaped like the SDK's error for Groq's 400: the model called a tool although the request said "none".
+  const toolCalled = () => Object.assign(new Error("400 Tool choice is none, but model called a tool PRIVATE_MESSAGE"), {
+    status: 400, type: "invalid_request_error", code: "tool_use_failed",
+    error: { failed_generation: "PRIVATE_GENERATION" },
+  });
+  const failed = "Failed to get response from LLM: Provider rejected request parameters (HTTP 400)";
+
+  it("sends the request once more without tools when the model called a tool despite none", async () => {
+    const client = makeClient("https://provider.invalid/v1", "model");
+    const create = stubOpenAI(client);
+    create.mockRejectedValueOnce(toolCalled()).mockResolvedValue(completionResponse("review text"));
+
+    await expect(client.chatWithTools(messages, tools, { toolChoice: "none" }))
+      .resolves.toMatchObject({ content: "review text" });
+    await client.chatWithTools(messages, tools, { toolChoice: "none" });
+
+    expect(create).toHaveBeenCalledTimes(3);
+    const [first, retry, later] = create.mock.calls.map(([body]) => body);
+    expect(first.tool_choice).toBe("none");
+    for (const body of [retry, later]) {
+      expect(body).not.toHaveProperty("tools");
+      expect(body).not.toHaveProperty("tool_choice");
+    }
+    expect(warningMock.mock.calls.filter(([message]) => String(message).includes("tool_choice"))).toEqual([[
+      'The model called a tool although tool_choice was "none", and the provider refused the answer ' +
+      "(Provider rejected request parameters (HTTP 400)). Retrying once without tools and tool_choice " +
+      "and keeping that shape for later no-tools requests of this run.",
+    ]]);
+    const logged = JSON.stringify([
+      jest.mocked(core.info).mock.calls, warningMock.mock.calls, jest.mocked(core.error).mock.calls,
+    ]);
+    expect(logged).not.toMatch(/PRIVATE_|failed_generation|but model called a tool/);
+  });
+
+  it.each(["auto", undefined] as const)("leaves that answer unchanged when tool_choice is %s", async (toolChoice) => {
+    const client = makeClient("https://provider.invalid/v1", "model");
+    const create = stubOpenAI(client);
+    create.mockRejectedValue(toolCalled());
+
+    await expect(client.chatWithTools(messages, tools, { toolChoice })).rejects.toThrow(failed);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(warningMock.mock.calls.filter(([message]) => String(message).includes("tool_choice"))).toHaveLength(0);
+  });
+
+  it("stops after one retry when the model calls a tool again", async () => {
+    const client = makeClient("https://provider.invalid/v1", "model");
+    const create = stubOpenAI(client);
+    create.mockRejectedValue(toolCalled());
+
+    await expect(client.chatWithTools(messages, tools, { toolChoice: "none" })).rejects.toThrow(failed);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a router stream when the model called a tool despite none", async () => {
+    const client = makeClient("https://openrouter.ai/api/v1", "openrouter/free");
+    const create = stubOpenAI(client);
+    create.mockRejectedValueOnce(toolCalled()).mockResolvedValueOnce(
+      streamOf([{ model: "resolved-model", choices: [{ delta: { content: "review text" }, finish_reason: "stop" }] }])
+    );
+
+    await expect(client.chatWithTools(messages, tools, { toolChoice: "none" }))
+      .resolves.toMatchObject({ content: "review text" });
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[1][0]).not.toHaveProperty("tools");
+    expect(create.mock.calls[1][0]).not.toHaveProperty("tool_choice");
+  });
+
   it("retries a router stream instead of reporting a stall", async () => {
     const client = makeClient("https://openrouter.ai/api/v1", "openrouter/free");
     const create = stubOpenAI(client);

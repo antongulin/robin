@@ -46,6 +46,8 @@ interface Scenario {
   repair?: "json" | "markdown" | "prose";
   /** The provider supports only `tool_choice: "auto"`. */
   autoToolChoiceOnly?: boolean;
+  /** Groq's behavior: the model calls a tool although the request said `tool_choice: "none"`. */
+  toolCalledDespiteNone?: boolean;
 }
 
 const TOOL_CHOICE_REJECTION =
@@ -87,6 +89,18 @@ async function execute(scenario: Scenario) {
       if (scenario.autoToolChoiceOnly && body.tool_choice !== undefined) {
         res.statusCode = 400;
         res.end(JSON.stringify({ error: { type: "invalid_request_error", message: TOOL_CHOICE_REJECTION } }));
+        return;
+      }
+      if (scenario.toolCalledDespiteNone && body.tool_choice === "none") {
+        res.statusCode = 400;
+        res.end(JSON.stringify({
+          error: {
+            message: "Tool choice is none, but model called a tool",
+            type: "invalid_request_error",
+            code: "tool_use_failed",
+            failed_generation: "PRIVATE_GENERATION",
+          },
+        }));
         return;
       }
       const toolResult = body.messages.find((message) => message.role === "tool");
@@ -308,4 +322,29 @@ test("sends the repair without tools at once after tool_choice none was rejected
   expect(result.reviewBody).toContain("REPAIR_JSON_FINDING");
   expect(result.reviewBody).not.toContain("STRUCTURED_RETRY_FINDING");
   expect(toolChoiceWarnings()).toHaveLength(1);
+});
+
+test("keeps the investigation when the model calls a tool in the forced final", async () => {
+  const result = await execute({ final: "parse", toolCalledDespiteNone: true });
+
+  expect(core.setFailed).not.toHaveBeenCalled();
+  expect(result.requests).toHaveLength(3);
+  // The turn that may call tools sends them without tool_choice and runs its call as before.
+  expect(result.requests[0].tools).toBeDefined();
+  expect(result.requests[0]).not.toHaveProperty("tool_choice");
+  expect(result.fullReport.ledger[0].compatibility_adjustment).toBeNull();
+  expect(result.requests[1].tool_choice).toBe("none");
+  expect(result.requests[2]).not.toHaveProperty("tools");
+  expect(result.requests[2]).not.toHaveProperty("tool_choice");
+  expect(result.requests[2].messages).toEqual(result.requests[1].messages);
+  expect(result.reviewBody).toContain("FINAL_JSON_FINDING");
+  expect(result.reviewBody).not.toContain("STRUCTURED_RETRY_FINDING");
+  expect(result.lastStatus).toContain("agent review: 2 turns · 1 tool call");
+  expect(phases(result.fullReport)).toEqual(["agent", "forced-final", "forced-final"]);
+  expect(result.fullReport.ledger[1].compatibility_adjustment).toBe("tool-choice");
+  expect(toolChoiceWarnings()).toHaveLength(1);
+  const logged = JSON.stringify([
+    jest.mocked(core.info).mock.calls, jest.mocked(core.warning).mock.calls, jest.mocked(core.error).mock.calls,
+  ]);
+  expect(logged).not.toContain("PRIVATE_GENERATION");
 });

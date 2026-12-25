@@ -1077,4 +1077,23 @@ describe("isToolChoiceRejection", () => {
   it("is not a tools-unsupported error for the real message", () => {
     expect(isToolsUnsupportedError(failure(400, message))).toBe(false);
   });
+
+  // Groq's answer when the model calls a tool although the request said "none".
+  const calledTool = "400 Tool choice is none, but model called a tool";
+
+  it("accepts a 400 or 422 that says the model called a tool although the tool choice is none", () => {
+    expect(isToolChoiceRejection(failure(400, calledTool))).toBe(true);
+    expect(isToolChoiceRejection(failure(422, calledTool))).toBe(true);
+  });
+
+  it("does not accept that wording with another status, or tool_use_failed alone", () => {
+    for (const status of [404, 429, 500]) expect(isToolChoiceRejection(failure(status, calledTool))).toBe(false);
+    expect(isToolChoiceRejection(Object.assign(
+      failure(400, "400 Failed to call a function. Please adjust your prompt."), { code: "tool_use_failed" }
+    ))).toBe(false);
+  });
+
+  it("is not a tools-unsupported error for Groq's message", () => {
+    expect(isToolsUnsupportedError(failure(400, calledTool))).toBe(false);
+  });
 });
