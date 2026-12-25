@@ -444,7 +444,7 @@ Model requests and repository context:
 | `llm-api-key` / `LLM_API_KEY` | Blank direct action input uses the public `ollama` placeholder; reusable workflow requires the secret | Direct action input / reusable workflow secret |
 | `llm-queue-url` | Empty: off. The `https` address of a service of your own that [picks the LLM account for each review](docs/ADVANCED.md#account-queue-optional). The reusable workflow uses the `ROBIN_QUEUE_URL` variable when the input is empty | Workflow input; repository or organization variable in the reusable workflow |
 | `estimated-request-token-budget` | `off`: no estimate or derived output cap. A positive integer enables the estimate, including input, output and safety | Nonblank workflow input overrides base config; blank inherits |
-| `max-output-tokens` | Unset: scales with enabled budget up to `32000`; guard off: provider/model default | Positive safe integer workflow input; explicit cap is preserved |
+| `max-output-tokens` | Unset: scales with enabled budget up to `32000`; guard off: provider/model default (Claude on Anthropic's address: `64000`) | Positive safe integer workflow input; explicit cap is preserved |
 | `reasoning-effort` | Unset; provider/model decides. `off` sends no reasoning configuration | Workflow input or repo config |
 | `llm-timeout-ms` | `600000` milliseconds (10 minutes) | Workflow input |
 | `llm-temperature` | `0.1`, range 0–2; model-specific exceptions apply | Workflow input |
