@@ -3399,6 +3399,8 @@ exports.PERMANENT_RATE_LIMIT_CONDITIONS = new Set([
     "project_spend_limit_exceeded",
     "api_key_spend_limit_exceeded",
     "organization_usage_limit_exceeded",
+    // Anthropic's used-up monthly spend cap, in `error.details.error_code`: https://platform.claude.com/docs/en/api/rate-limits
+    "enforced_spend_limit_reached",
 ]);
 /**
  * Matched only in OpenRouter's `Rate limit exceeded: free-models-per-day` wording, so advisory
@@ -3408,12 +3410,14 @@ const OPENROUTER_FREE_DAILY_QUOTA = /rate\s+limit\s+exceeded:\s*free-models-per-
 /**
  * True when the 429 body names a permanent quota/billing condition. Some SDKs expose the parsed
  * body's `code`/`type`/`message` on the error itself and some nest them under `error`, so both
- * are read. The message is only matched here, never logged or returned.
+ * are read, as is the `errorCode` of Anthropic's SDK. The message is only matched here, never
+ * logged or returned.
  */
 function hasPermanentRateLimitCondition(error) {
     const nested = error.error;
     const nestedBody = nested && typeof nested === "object" ? nested : undefined;
-    const namesPermanentCode = [error.code, error.type, nestedBody?.code, nestedBody?.type].some((value) => typeof value === "string" && exports.PERMANENT_RATE_LIMIT_CONDITIONS.has(value.trim().toLowerCase()));
+    const codes = [error.code, error.type, error.errorCode, nestedBody?.code, nestedBody?.type];
+    const namesPermanentCode = codes.some((value) => typeof value === "string" && exports.PERMANENT_RATE_LIMIT_CONDITIONS.has(value.trim().toLowerCase()));
     const namesDailyQuota = [error.message, nestedBody?.message].some((value) => typeof value === "string" && OPENROUTER_FREE_DAILY_QUOTA.test(value));
     return namesPermanentCode || namesDailyQuota;
 }

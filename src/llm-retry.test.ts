@@ -1,3 +1,4 @@
+import { APIError } from "@anthropic-ai/sdk";
 import { LLMRequestError } from "./llm-client";
 import {
   computeRateLimitRetryDelayMs,
@@ -863,6 +864,18 @@ describe("isRateLimitError", () => {
       )
     ).toBe(false);
     expect(isRateLimitError(new Error("wrapper", { cause: quota }))).toBe(false);
+  });
+
+  // https://platform.claude.com/docs/en/api/rate-limits
+  it("treats Anthropic's used-up monthly spend cap as permanent, as the SDK reports it", () => {
+    const native = (details?: { error_code: string }) => APIError.generate(429, { type: "error",
+      error: { type: "rate_limit_error", message: "synthetic", ...(details ? { details } : {}) } }, undefined, new Headers());
+    const cap = native({ error_code: "enforced_spend_limit_reached" });
+
+    expect(isRateLimitError(cap)).toBe(false);
+    expect(isRateLimitError(new LLMRequestError("failure", { cause: cap }))).toBe(false);
+    expect(isRateLimitError(native())).toBe(true);
+    expect(isRateLimitError(native({ error_code: "another_code" }))).toBe(true);
   });
 });
 
