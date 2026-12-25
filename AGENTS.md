@@ -39,7 +39,7 @@ checked; fallback is bounded and can fail. See [migration guidance](docs/ADVANCE
 | Secret | Purpose |
 | --- | --- |
 | `LLM_API_KEY` | Provider API key |
-| `LLM_BASE_URL` | OpenAI-compatible base URL |
+| `LLM_BASE_URL` | Base URL of an OpenAI-compatible API, or `https://api.anthropic.com/v1` for Claude |
 | `LLM_MODEL` | Model id |
 
 Optional custom identity: reusable-workflow callers may pass `ROBIN_TOKEN`. Omitted
@@ -219,8 +219,9 @@ exactly one decision line starting with `Final review repair` (the failure case 
 warning `Final review repair failed (...)`). A caller cancellation during the repair still
 ends the run. A rejected `tool_choice: "none"` (400/422 naming it) is re-sent once
 without `tools` and `tool_choice`, and later no-tools requests of that client keep that shape
-(`performRequest` does this for every request format); turns that may call tools are
-unchanged. See `docs/ADVANCED.md#investigation-and-limits`.
+(`performRequest` leaves both out for every request format; the Claude client does not detect
+the rejection, because its API accepts `none`); turns that may call tools are unchanged. See
+`docs/ADVANCED.md#investigation-and-limits`.
 
 **Usage reporting.** Keep accounting below both retry loops and observe before extraction or
 awaited stream progress. Pass phase context explicitly; never send it to the provider.

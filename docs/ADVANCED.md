@@ -66,7 +66,8 @@ are sample overrides, not defaults.
 Robin sends the complete filtered request by default: the estimated request guard is
 **off** unless you set a numeric budget. In that state Robin applies no byte-based
 token estimate, no `ceil(budget / 16)` safety reserve and no budget-derived output cap,
-so an unset `max-output-tokens` leaves the output cap to the provider/model.
+so an unset `max-output-tokens` leaves the output cap to the provider/model. Claude on
+Anthropic's own address is the exception: its API requires a cap, so Robin sends 64000.
 The guard applies to arbitrary provider/model IDs,
 including custom local endpoints; Robin does not discover capacity or load a
 tokenizer/model registry. Set a numeric budget below your endpoint's effective context
@@ -74,8 +75,9 @@ when needed. Published context sizes and supported output caps can differ from t
 capacity your deployment makes available.
 
 When you set a positive safe integer, the `utf8-json-div3-v1` heuristic uses the
-complete final JSON request body serialized by the installed SDK (two-space
-indentation):
+complete final JSON request body, serialized with two-space indentation. That is the
+body of the API in use: Chat Completions, Anthropic's Messages API for Claude, or
+OpenAI's Responses API for GPT-6 and later:
 
 - Estimated input = `ceil(UTF-8 bytes / 3)`, including stream mode, annotated diff,
   instructions, history, private assistant replay, tool schemas/calls/results and
@@ -136,7 +138,7 @@ diff-only fallback must fit its actual request; Robin never clips the diff.
 
 | Control | Default or behavior |
 | --- | --- |
-| `max-output-tokens` | An explicit value is sent unchanged. Unset, the provider/model chooses the cap |
+| `max-output-tokens` | An explicit value is sent unchanged. Unset, the provider/model chooses the cap; Claude on Anthropic's address gets 64000 |
 | `max-diff-size`, `agent-max-diff-size` | 500000 characters each. A larger filtered diff fails before its request |
 | `agent-max-turns` | 40, maximum 100 |
 | Agent deadline | 30 minutes, including the finalization reserve |
@@ -306,17 +308,17 @@ Available on the [direct action](../action.yml) and the [reusable workflow](../.
 | --- | --- | --- |
 | `github-token` / `ROBIN_TOKEN` | `${{ github.token }}` | Token for PR API and comments. Direct action input / optional reusable-workflow secret. See [Custom review identity](#custom-review-identity) |
 | `llm-api-key` / `LLM_API_KEY` | Direct action: blank, using public `ollama` placeholder | Provider API key; the reusable workflow requires the secret |
-| `llm-base-url` / `LLM_BASE_URL` | — | OpenAI-compatible base URL (required) |
+| `llm-base-url` / `LLM_BASE_URL` | — | Base URL of an OpenAI-compatible API, or `https://api.anthropic.com/v1` for Claude (required). See [Provider notes](#provider-notes) |
 | `model` / `LLM_MODEL` | — | Model name (required) |
 | `llm-queue-url` | empty (off; the standard workflow then uses the `ROBIN_QUEUE_URL` variable) | Address of your own service that picks the LLM account for each review. See [Account queue](#account-queue-optional) |
 | `fail-on-high` | `false` | Fail the check if high-severity issues are found |
 | `request-changes` | Standard workflow: `false`. Direct action step: empty (repo config, then `true`) | `true` submits a blocking REQUEST_CHANGES review on high findings; `false` posts a non-blocking COMMENT (advisor mode). In the standard workflow, set it under `with:`; `.github/robin.yml` cannot change it there |
 | `max-diff-size` | empty (base config, then `500000`) | Max diff characters for a single-shot review or `/summary`, after path filters. A larger filtered diff fails before the model request with its observed size and this limit |
 | `estimated-request-token-budget` | empty (base config, then `off`) | Estimated input + sent output cap + safety per request when numeric; `off` (default) disables this guard and its derived output cap. See [request budgets](#estimated-request-budget) |
-| `max-output-tokens` | empty | Positive safe integer; unset with enabled budget sends a scaled cap up to `32000`; unset with guard off uses provider/model default |
+| `max-output-tokens` | empty | Positive safe integer; unset with enabled budget sends a scaled cap up to `32000`; unset with guard off uses provider/model default (Claude on Anthropic's address: `64000`, because its API requires a cap) |
 | `reasoning-effort` | empty (defer to repo config; unset anywhere sends nothing) | Provider reasoning effort, provider-dependent (for example `low`, `medium`, `high`). Empty defers to `.github/robin.yml`; if that is also unset, no reasoning control is sent and the provider/model default applies. `off` also sends no reasoning configuration |
 | `llm-timeout-ms` | `600000` | Per-attempt wait for the provider's response to start (10 minutes). See [LLM timeout and wait logging](#llm-timeout-and-wait-logging) |
-| `llm-temperature` | `0.1` | Sampling temperature (0–2). Raise only if your model rejects the default — some models accept a single fixed value (Kimi requires `1`) |
+| `llm-temperature` | `0.1` | Sampling temperature (0–2). Raise only if your model rejects the default — some models accept a single fixed value (Kimi requires `1`). Not sent to Claude on Anthropic's address or to OpenAI's reasoning models, which reject it |
 | `max-comments` | `15` | Max inline comments |
 | `review-on-synchronize` | `false` | Reusable workflow / action input. When the workflow triggers on `synchronize`, set `true` to review every push to an existing PR; default `false` skips pushes and re-reviews with `/review` |
 | `bot-review-policy` | empty (defer to repo config, then `all`) | Automatic PR review policy: `all`, `none`, or `allowlist`. See [Automatic bot PR reviews](#automatic-bot-pr-reviews); authorized manual commands bypass the filter |
@@ -326,7 +328,7 @@ Available on the [direct action](../action.yml) and the [reusable workflow](../.
 | `review-instructions` | empty | Extra prompt text for code reviews (not `/summary`); appended to the built-in prompt alongside the rules file |
 | `review-instructions-file` | `.github/code-reviewer.md` | Rules file on the base branch for code reviews; empty disables this file. Missing files do not block review |
 | `config-file` | `.github/robin.yml` | Repo config path on the base branch |
-| `use-json-response-mode` | empty (defer to repo config, else true) | Request strict JSON-schema output (`response_format: json_schema`) for reviews, stepping down to `json_object` and then to no `response_format` if the provider rejects it. Pass `"true"` / `"false"` on the reusable workflow |
+| `use-json-response-mode` | empty (defer to repo config, else true) | Request strict JSON-schema output (`response_format: json_schema`) for reviews, stepping down to `json_object` and then to no `response_format` if the provider rejects it. No effect for Claude on Anthropic's address. For GPT-6 and later on OpenAI's address the schema has no step-down: a rejection ends the request with the provider's HTTP 400. Pass `"true"` / `"false"` on the reusable workflow |
 | `agent-mode` | empty (defer to repo config, then `auto`) | `auto` lets the model read the repository with tools before reviewing. Tool rejection or snapshot failure attempts a complete diff-only fallback subject to `max-diff-size`; explicit `off` skips the snapshot/tools and uses single-shot |
 | `agent-max-turns` | empty (defer to repo config, then `40`) | Maximum tool-calling turns in agent mode (capped at 100) |
 | `agent-max-diff-size` | empty (defer to repo config, then `500000`) | Diff characters sent up front in agent mode, after path filters. A larger filtered diff fails before the agent request with its observed size and this limit; agent tools read PR head files, so they cannot restore dropped diff hunks. `max-diff-size` still applies to the single-shot fallback |
@@ -1000,14 +1002,14 @@ When an attempt ends by timeout, it logs one line before the usual failure and r
 was reached before the response started, or `LLM attempt N/M timed out after S s: the provider
 started a response, then stopped sending data.` when the provider stopped mid-response. A response
 that starts and then stops sending data ends when the HTTP connection has been idle for 5 minutes
-or `llm-timeout-ms` plus 1 second, whichever is longer (about 10 minutes with the default).
+or `llm-timeout-ms` plus 1 second, whichever is longer (about 10 minutes with the default). For Claude
+on Anthropic's address it is always 5 minutes.
 
 ### Provider notes
 
-Every provider except Anthropic, and every OpenAI model before GPT-6, is reached through the OpenAI
-chat-completions wire format. Robin normalizes the base URL (trailing slash, a pasted
-`/chat/completions`, `/responses` or `/messages` suffix, a missing `/v1` on the OpenAI and
-Anthropic hosts) and adjusts the request shape
+Every provider uses the OpenAI chat-completions wire format, except Anthropic and OpenAI's GPT-6 and
+later. Robin normalizes the base URL (trailing slash, a pasted `/chat/completions`, `/responses` or
+`/messages` suffix, a missing `/v1` on the OpenAI and Anthropic hosts) and adjusts the request shape
 for the hosts below. Self-hosted and proxy URLs are passed through unchanged.
 
 | Provider | `LLM_BASE_URL` | Notes |
@@ -1036,9 +1038,10 @@ chat-completions format.
 - **Effort.** `reasoning-effort` is sent as `output_config.effort`. Claude knows `low`, `medium`, `high`,
   `xhigh` and `max`, and not every model accepts every level. A rejected value falls back once to the
   model's default, with a warning in the log and the status comment. Unset sends nothing.
-- **Output.** The API requires an output limit: `max-output-tokens`, or 64000 when it is unset. Thinking
-  counts toward it. `llm-temperature` and JSON response mode have no effect: the API rejects sampling
-  parameters, and the review relies on the prompt and the fallback parser.
+- **Output.** The API requires an output limit. Robin sends `max-output-tokens` when it is set. Otherwise
+  it sends the cap derived from `estimated-request-token-budget` (32000 at most) or, without a budget,
+  64000. Thinking counts toward it. `llm-temperature` and JSON response mode have no effect: the API
+  rejects sampling parameters, and the review relies on the prompt and the fallback parser.
 - **Refusals.** When Claude declines a request, Robin reports
   `The model refused this request (stop_reason=refusal, …)` and does not retry that request. In agent
   mode the usual diff-only fallback still runs.
