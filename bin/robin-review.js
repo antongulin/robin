@@ -38,8 +38,8 @@ try {
 const workflowDir = path.join(root, ".github", "workflows");
 const workflowPath = path.join(workflowDir, "robin.yml");
 const archiveDir = path.join(root, ".github", "robin-workflow-archive");
-const robinReference = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*antongulin\/(?:robin|universal-code-reviewer)(?:\/\.github\/workflows\/review\.ya?ml)?@[^\s#]+/im;
-const currentRobinRef = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([A-Za-z0-9._/-]+)/im;
+const robinReference = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*["']?antongulin\/(?:robin|universal-code-reviewer)(?:\/\.github\/workflows\/review\.ya?ml)?@[^\s#"']+/im;
+const currentRobinRef = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*["']?antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([A-Za-z0-9._/-]+)/im;
 
 const relative = (target) => path.relative(root, target) || ".";
 const readWorkflow = (file) => fs.readFileSync(file, "latin1");
@@ -51,7 +51,7 @@ const normalize = (value) => value.split("\n").map(stripCR).join("\n");
 
 const blankLine = /^[ \t]*$/;
 const commentLine = /^[ \t]*#/;
-const callerLine = /^ *uses:[ \t]+antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([^ \t#]+)/i;
+const callerLine = /^ *uses:[ \t]+["']?antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([^ \t#"']+)/i;
 const jobsLine = /^ *["']?jobs["']?[ \t]*:/;
 const permissionsLine = /^[ \t]*(?:"permissions"|'permissions'|permissions)[ \t]*:(.*)$/;
 const indentOf = (line) => line.match(/^ */)[0].length;
@@ -267,7 +267,7 @@ const editCurrentWorkflow = (analysis, override) => {
 const extractWithOverrides = (source) => {
   const lines = source.split("\n").map(stripCR);
   const uses = lines.findIndex((line) =>
-    /^[ \t]*uses:[ \t]*antongulin\/robin\/\.github\/workflows\/review\.ya?ml@/.test(line));
+    /^[ \t]*uses:[ \t]*["']?antongulin\/robin\/\.github\/workflows\/review\.ya?ml@/.test(line));
   if (uses < 0) return "";
   const base = indentOf(lines[uses]);
   const boundary = (line) => isReal(line) && indentOf(line) < base;
@@ -361,7 +361,7 @@ const customIdentityWorkflows = workflowFiles.filter((candidate) => {
   return /antongulin\/robin(?:\/\.github\/workflows\/review\.ya?ml)?@/i.test(source)
     && (/\b(?:ROBIN_TOKEN|github-token)["']?\s*:/.test(source)
       || /\bsecrets["']?\s*:\s*["']?inherit\b/.test(source)
-      || /uses:\s*actions\/create-github-app-token@/.test(source));
+      || /uses:\s*["']?actions\/create-github-app-token@/.test(source));
 });
 
 const analyses = new Map();

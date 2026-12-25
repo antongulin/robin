@@ -200,6 +200,13 @@ const DIRECT_ACTION = lines([
   "      - uses: antongulin/robin@v1",
   "        with:", "          llm-api-key: ${{ secrets.LLM_API_KEY }}", "",
 ]);
+// T20a: a current caller whose uses: value is in double quotes, under another file name.
+const T20A_FIXTURE = rep(CUSTOM, USES_MAIN, '    uses: "antongulin/robin/.github/workflows/review.yml@main"');
+// T20b: a single-quoted uses: value with a trailing comment, retagged to ROBIN_REF.
+const T20B_FIXTURE = rep(CUSTOM, USES_MAIN, "    uses: 'antongulin/robin/.github/workflows/review.yml@main' # keep");
+const T20B_EXPECTED = rep(T20B_FIXTURE, "@main' # keep", "@v2' # keep");
+// T20c: the T14a legacy caller with its uses: value in double quotes.
+const QUOTED_LEGACY_V0 = rep(LEGACY_V0, "uses: antongulin/robin/.github/workflows/review.yml@v0", 'uses: "antongulin/robin/.github/workflows/review.yml@v0"');
 
 interface Case {
   name: string;
@@ -478,6 +485,22 @@ const cases: Case[] = [
     links: { "robin.yml": "custom.yml" },
     expectFiles: { "custom.yml": T4A_EXPECTED, "robin.yml": T4A_EXPECTED },
     expectArchive: { "robin.yml.disabled": T4A_FIXTURE } },
+  { name: "T20a moves a double-quoted current caller to robin.yml with the same bytes",
+    files: { "review-bot.yml": T20A_FIXTURE },
+    expectFiles: { "robin.yml": T20A_FIXTURE },
+    expectArchive: { "review-bot.yml.disabled": T20A_FIXTURE },
+    outputContains: ["Created .github/workflows/robin.yml from .github/workflows/review-bot.yml; its settings were kept."] },
+  { name: "T20b retags a single-quoted ref and keeps the quotes and the comment",
+    files: { "robin.yml": T20B_FIXTURE },
+    env: { ROBIN_REF: "v2" },
+    expectFiles: { "robin.yml": T20B_EXPECTED },
+    expectArchive: { "robin.yml.disabled": T20B_FIXTURE },
+    outputContains: ["Updated .github/workflows/robin.yml (ref: v2); all other settings were kept."] },
+  { name: "T20c migrates a quoted @v0 robin.yml and carries its with: block onto the starter",
+    files: { "robin.yml": QUOTED_LEGACY_V0 },
+    expectFiles: { "robin.yml": STARTER_WITH_BLOCK },
+    expectArchive: { "robin.yml.disabled": QUOTED_LEGACY_V0 },
+    outputContains: ["Preserved existing `with:` overrides from .github/workflows/robin.yml."] },
 ];
 
 describe.each(installers)("%s installer second run", (_name, command, script) => {
