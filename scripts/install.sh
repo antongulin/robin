@@ -35,7 +35,8 @@ case "$REF" in
 esac
 
 is_robin_workflow() {
-  grep -Eiq '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*antongulin/(robin|universal-code-reviewer)(/\.github/workflows/review\.ya?ml)?@[^[:space:]#]+' "$1"
+  # In quotes, only a call of review.yml counts. A file with a quoted direct action step stays where it is.
+  grep -Eiq '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*(antongulin/(robin|universal-code-reviewer)(/\.github/workflows/review\.ya?ml)?|["'"'"']antongulin/(robin|universal-code-reviewer)/\.github/workflows/review\.ya?ml)@[^[:space:]#"'"'"']+' "$1"
 }
 
 is_robin_source_repository() {
@@ -100,7 +101,7 @@ CUSTOM_IDENTITY=0
 if [ -d "$WORKFLOW_DIR" ]; then
   while IFS= read -r candidate; do
     if grep -Eiq 'antongulin/robin(/\.github/workflows/review\.ya?ml)?@' "$candidate" \
-      && { tr '\r\n' '  ' < "$candidate" | LC_ALL=C grep -Eq "(^|[^[:alnum:]_])(ROBIN_TOKEN|github-token)[\"']?[[:space:]]*:|(^|[^[:alnum:]_])secrets[\"']?[[:space:]]*:[[:space:]]*[\"']?inherit([^[:alnum:]_]|$)|uses:[[:space:]]*actions/create-github-app-token@"; }; then
+      && { tr '\r\n' '  ' < "$candidate" | LC_ALL=C grep -Eq "(^|[^[:alnum:]_])(ROBIN_TOKEN|github-token)[\"']?[[:space:]]*:|(^|[^[:alnum:]_])secrets[\"']?[[:space:]]*:[[:space:]]*[\"']?inherit([^[:alnum:]_]|$)|uses:[[:space:]]*[\"']?actions/create-github-app-token@"; }; then
       CUSTOM_IDENTITY=1
     fi
   done < <(find "$WORKFLOW_DIR" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print)
@@ -122,8 +123,8 @@ trap 'rm -f "$tmp_workflow" "$tmp_rendered" "$tmp_with" "$tmp_analyzer" "$tmp_an
 cat > "$tmp_analyzer" <<'AWK'
 BEGIN {
   CR = sprintf("%c", 13)
-  use_prefix_re = "^ *uses:[ \t]+antongulin/robin/\\.github/workflows/review\\.ya?ml@"
-  use_re = use_prefix_re "[^ \t#]+"
+  use_prefix_re = "^ *uses:[ \t]+[\"']?antongulin/robin/\\.github/workflows/review\\.ya?ml@"
+  use_re = use_prefix_re "[^ \t#\"']+"
   perm_count = 3
   perm_key[1] = "actions"
   perm_line[1] = "actions: read"
@@ -158,14 +159,14 @@ END {
       if (real[j] && indent[j] < indent[i]) { parent[i] = j; break }
   }
 
-  # Find reusable-workflow job callers, excluding quoted values and obsolete v0.
+  # Find reusable-workflow job callers, quoted or not, excluding obsolete v0.
   for (i = 1; i <= n; i++) {
     if (!real[i] || tolower(line[i]) !~ use_re) continue
     lower = tolower(line[i])
     match(lower, use_prefix_re)
     prefix = RLENGTH
     rest = substr(line[i], prefix + 1)
-    match(rest, /^[^ \t#]+/)
+    match(rest, /^[^ \t#"']+/)
     ref_len = RLENGTH
     old_ref = substr(rest, 1, ref_len)
     if (old_ref == "v0") continue
@@ -391,6 +392,7 @@ AWK
 KEEP_SOURCE=""
 KEEP_EDITS=""
 KEEP_WARNING=""
+KEPT_OWN_SETTINGS=0
 if [ -f "$WORKFLOW_PATH" ] && is_robin_workflow "$WORKFLOW_PATH"; then
   analyze_workflow "$WORKFLOW_PATH" "$tmp_kept" "$tmp_kept_meta"
   load_analysis "$tmp_kept_meta"
@@ -430,7 +432,7 @@ if [ "$REF_EXPLICIT" -eq 0 ]; then
   elif [ -n "$ROBIN_WF_SOURCE" ]; then
     # Preserve refs only from modern Robin workflows. Legacy Universal Code Reviewer
     # refs (including obsolete v0 tags) intentionally migrate to the current default.
-    existing_ref="$(sed -nE 's|^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*antongulin/robin/\.github/workflows/review\.ya?ml@([A-Za-z0-9._/-]+).*|\2|p' "$ROBIN_WF_SOURCE" | head -n 1)"
+    existing_ref="$(sed -nE 's|^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*["'"'"']?antongulin/robin/\.github/workflows/review\.ya?ml@([A-Za-z0-9._/-]+).*|\2|p' "$ROBIN_WF_SOURCE" | head -n 1)"
     if [ -n "$existing_ref" ] && [ "$existing_ref" != "v0" ]; then REF="$existing_ref"; fi
   fi
 fi
@@ -453,7 +455,7 @@ extract_with_overrides() {
     END {
       u = 0
       for (i = 1; i <= NR; i++)
-        if (lines[i] ~ /^[[:space:]]*uses:[[:space:]]*antongulin\/robin\/\.github\/workflows\/review\.ya?ml@/) { u = i; base = ind(lines[i]); break }
+        if (lines[i] ~ /^[[:space:]]*uses:[[:space:]]*["'"'"']?antongulin\/robin\/\.github\/workflows\/review\.ya?ml@/) { u = i; base = ind(lines[i]); break }
       if (!u) exit
       # Bound the job block holding the Robin uses: key, so a sibling job listed
       # earlier in the file cannot donate its own with: block.
@@ -643,6 +645,7 @@ else
         info "Created $WORKFLOW_PATH from $KEEP_SOURCE; its settings were kept."
       fi
     fi
+    if ! files_equal "$WORKFLOW_PATH" "$tmp_rendered"; then KEPT_OWN_SETTINGS=1; fi
     if [ -n "$KEEP_WARNING" ]; then
       warn "Robin needs more permissions than $WORKFLOW_PATH gives it. Set these yourself under permissions: $KEEP_WARNING."
     fi
@@ -688,6 +691,14 @@ EOF
 elif [ "$CUSTOM_IDENTITY" -eq 1 ]; then
   info "Keep your existing token setup. Docs: https://github.com/antongulin/robin/blob/main/docs/ADVANCED.md#custom-review-identity"
 else
+if [ "$KEPT_OWN_SETTINGS" -eq 1 ]; then
+cat <<EOF
+
+Next — check your secrets:
+
+  Your workflow kept its own settings and secrets. Check that each secret it uses exists in this repository (Settings → Secrets and variables → Actions).
+EOF
+else
 cat <<EOF
 
 Next — set three repository secrets (free OpenRouter shown):
@@ -697,6 +708,9 @@ Next — set three repository secrets (free OpenRouter shown):
   gh secret set LLM_MODEL    --body "openrouter/free"
 
   (no gh CLI? add them at Settings → Secrets and variables → Actions)
+EOF
+fi
+cat <<EOF
 
 Then commit and push:
 
