@@ -38,8 +38,9 @@ try {
 const workflowDir = path.join(root, ".github", "workflows");
 const workflowPath = path.join(workflowDir, "robin.yml");
 const archiveDir = path.join(root, ".github", "robin-workflow-archive");
-const robinReference = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*antongulin\/(?:robin|universal-code-reviewer)(?:\/\.github\/workflows\/review\.ya?ml)?@[^\s#]+/im;
-const currentRobinRef = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([A-Za-z0-9._/-]+)/im;
+// In quotes, only a call of review.yml counts. A file with a quoted direct action step stays where it is.
+const robinReference = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*(?:antongulin\/(?:robin|universal-code-reviewer)(?:\/\.github\/workflows\/review\.ya?ml)?|["']antongulin\/(?:robin|universal-code-reviewer)\/\.github\/workflows\/review\.ya?ml)@[^\s#"']+/im;
+const currentRobinRef = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*["']?antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([A-Za-z0-9._/-]+)/im;
 
 const relative = (target) => path.relative(root, target) || ".";
 const readWorkflow = (file) => fs.readFileSync(file, "latin1");
@@ -51,7 +52,7 @@ const normalize = (value) => value.split("\n").map(stripCR).join("\n");
 
 const blankLine = /^[ \t]*$/;
 const commentLine = /^[ \t]*#/;
-const callerLine = /^ *uses:[ \t]+antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([^ \t#]+)/i;
+const callerLine = /^ *uses:[ \t]+["']?antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([^ \t#"']+)/i;
 const jobsLine = /^ *["']?jobs["']?[ \t]*:/;
 const permissionsLine = /^[ \t]*(?:"permissions"|'permissions'|permissions)[ \t]*:(.*)$/;
 const indentOf = (line) => line.match(/^ */)[0].length;
@@ -267,7 +268,7 @@ const editCurrentWorkflow = (analysis, override) => {
 const extractWithOverrides = (source) => {
   const lines = source.split("\n").map(stripCR);
   const uses = lines.findIndex((line) =>
-    /^[ \t]*uses:[ \t]*antongulin\/robin\/\.github\/workflows\/review\.ya?ml@/.test(line));
+    /^[ \t]*uses:[ \t]*["']?antongulin\/robin\/\.github\/workflows\/review\.ya?ml@/.test(line));
   if (uses < 0) return "";
   const base = indentOf(lines[uses]);
   const boundary = (line) => isReal(line) && indentOf(line) < base;
@@ -361,7 +362,7 @@ const customIdentityWorkflows = workflowFiles.filter((candidate) => {
   return /antongulin\/robin(?:\/\.github\/workflows\/review\.ya?ml)?@/i.test(source)
     && (/\b(?:ROBIN_TOKEN|github-token)["']?\s*:/.test(source)
       || /\bsecrets["']?\s*:\s*["']?inherit\b/.test(source)
-      || /uses:\s*actions\/create-github-app-token@/.test(source));
+      || /uses:\s*["']?actions\/create-github-app-token@/.test(source));
 });
 
 const analyses = new Map();
@@ -460,6 +461,7 @@ const emitPermissionWarning = (warnings) => {
 };
 
 let workflowChanged = false;
+let keptOwnSettings = false;
 if (isRobinSourceRepository) {
   warn("Robin source repository detected — leaving its self-test workflows untouched.");
   if (fs.existsSync(workflowPath) && robinReference.test(readWorkflow(workflowPath))) {
@@ -518,6 +520,7 @@ if (isRobinSourceRepository) {
     } else {
       info(`${relative(workflowPath)} is already current; its settings were kept.`);
     }
+    keptOwnSettings = normalize(readWorkflow(workflowPath)) !== normalize(workflow);
     emitPermissionWarning(edited.warnings);
   } else {
     // The canonical path wins for migration; otherwise only one Robin source is unambiguous.
@@ -579,11 +582,14 @@ if (isRobinSourceRepository) {
 } else if (customIdentityWorkflows.length > 0) {
   console.log("Keep your existing token setup. Docs: https://github.com/antongulin/robin/blob/main/docs/ADVANCED.md#custom-review-identity");
 } else {
-  console.log(`
-  1. Add three repository secrets (Settings → Secrets and variables → Actions):
+  const secretsStep = keptOwnSettings
+    ? "Your workflow kept its own settings and secrets. Check that each secret it uses exists in this repository (Settings → Secrets and variables → Actions)."
+    : `Add three repository secrets (Settings → Secrets and variables → Actions):
        LLM_API_KEY   — e.g. your OpenRouter key (sk-or-…)
        LLM_BASE_URL  — e.g. https://openrouter.ai/api/v1
-       LLM_MODEL     — e.g. openrouter/free
+       LLM_MODEL     — e.g. openrouter/free`;
+  console.log(`
+  1. ${secretsStep}
   2. Commit and push .github/workflows/robin.yml
      ${archivedWorkflowCount > 0 ? "Review and remove .github/robin-workflow-archive after confirming the migration." : workflowChanged ? "A canonical workflow was created." : "No workflow change was needed."}
   3. Open a PR — Robin reviews it automatically. Comment /robin to re-run.
