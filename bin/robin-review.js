@@ -38,7 +38,8 @@ try {
 const workflowDir = path.join(root, ".github", "workflows");
 const workflowPath = path.join(workflowDir, "robin.yml");
 const archiveDir = path.join(root, ".github", "robin-workflow-archive");
-const robinReference = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*["']?antongulin\/(?:robin|universal-code-reviewer)(?:\/\.github\/workflows\/review\.ya?ml)?@[^\s#"']+/im;
+// In quotes, only a call of review.yml counts. A file with a quoted direct action step stays where it is.
+const robinReference = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*(?:antongulin\/(?:robin|universal-code-reviewer)(?:\/\.github\/workflows\/review\.ya?ml)?|["']antongulin\/(?:robin|universal-code-reviewer)\/\.github\/workflows\/review\.ya?ml)@[^\s#"']+/im;
 const currentRobinRef = /^[ \t]*(?:-[ \t]*)?uses:[ \t]*["']?antongulin\/robin\/\.github\/workflows\/review\.ya?ml@([A-Za-z0-9._/-]+)/im;
 
 const relative = (target) => path.relative(root, target) || ".";

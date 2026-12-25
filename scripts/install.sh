@@ -35,7 +35,8 @@ case "$REF" in
 esac
 
 is_robin_workflow() {
-  grep -Eiq '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*["'"'"']?antongulin/(robin|universal-code-reviewer)(/\.github/workflows/review\.ya?ml)?@[^[:space:]#"'"'"']+' "$1"
+  # In quotes, only a call of review.yml counts. A file with a quoted direct action step stays where it is.
+  grep -Eiq '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*(antongulin/(robin|universal-code-reviewer)(/\.github/workflows/review\.ya?ml)?|["'"'"']antongulin/(robin|universal-code-reviewer)/\.github/workflows/review\.ya?ml)@[^[:space:]#"'"'"']+' "$1"
 }
 
 is_robin_source_repository() {

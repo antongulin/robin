@@ -207,6 +207,13 @@ const T20B_FIXTURE = rep(CUSTOM, USES_MAIN, "    uses: 'antongulin/robin/.github
 const T20B_EXPECTED = rep(T20B_FIXTURE, "@main' # keep", "@v2' # keep");
 // T20c: the T14a legacy caller with its uses: value in double quotes.
 const QUOTED_LEGACY_V0 = rep(LEGACY_V0, "uses: antongulin/robin/.github/workflows/review.yml@v0", 'uses: "antongulin/robin/.github/workflows/review.yml@v0"');
+// T20d: a CI file whose quoted Robin line is a direct action step, beside the repository's own tests.
+const QUOTED_DIRECT_ACTION = lines([
+  "name: CI", "on: pull_request", "", "jobs:",
+  "  test:", "    runs-on: ubuntu-latest", "    steps:", "      - run: npm test",
+  "  robin:", "    runs-on: ubuntu-latest", "    steps:", '      - uses: "antongulin/robin@v2"',
+  "        with:", "          llm-api-key: ${{ secrets.LLM_API_KEY }}", "",
+]);
 
 interface Case {
   name: string;
@@ -501,6 +508,10 @@ const cases: Case[] = [
     expectFiles: { "robin.yml": STARTER_WITH_BLOCK },
     expectArchive: { "robin.yml.disabled": QUOTED_LEGACY_V0 },
     outputContains: ["Preserved existing `with:` overrides from .github/workflows/robin.yml."] },
+  { name: "T20d leaves a file with a quoted direct action step where it is",
+    files: { "ci.yml": QUOTED_DIRECT_ACTION },
+    expectFiles: { "ci.yml": QUOTED_DIRECT_ACTION, "robin.yml": STARTER },
+    expectArchive: {} },
   { name: "T21a does not ask for the starter secrets after keeping a customized workflow",
     files: { "robin.yml": CUSTOM },
     expectFiles: { "robin.yml": CUSTOM },
