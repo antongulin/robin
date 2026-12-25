@@ -391,6 +391,7 @@ AWK
 KEEP_SOURCE=""
 KEEP_EDITS=""
 KEEP_WARNING=""
+KEPT_OWN_SETTINGS=0
 if [ -f "$WORKFLOW_PATH" ] && is_robin_workflow "$WORKFLOW_PATH"; then
   analyze_workflow "$WORKFLOW_PATH" "$tmp_kept" "$tmp_kept_meta"
   load_analysis "$tmp_kept_meta"
@@ -643,6 +644,7 @@ else
         info "Created $WORKFLOW_PATH from $KEEP_SOURCE; its settings were kept."
       fi
     fi
+    if ! files_equal "$WORKFLOW_PATH" "$tmp_rendered"; then KEPT_OWN_SETTINGS=1; fi
     if [ -n "$KEEP_WARNING" ]; then
       warn "Robin needs more permissions than $WORKFLOW_PATH gives it. Set these yourself under permissions: $KEEP_WARNING."
     fi
@@ -688,6 +690,14 @@ EOF
 elif [ "$CUSTOM_IDENTITY" -eq 1 ]; then
   info "Keep your existing token setup. Docs: https://github.com/antongulin/robin/blob/main/docs/ADVANCED.md#custom-review-identity"
 else
+if [ "$KEPT_OWN_SETTINGS" -eq 1 ]; then
+cat <<EOF
+
+Next — check your secrets:
+
+  Your workflow kept its own settings and secrets. Check that each secret it uses exists in this repository (Settings → Secrets and variables → Actions).
+EOF
+else
 cat <<EOF
 
 Next — set three repository secrets (free OpenRouter shown):
@@ -697,6 +707,9 @@ Next — set three repository secrets (free OpenRouter shown):
   gh secret set LLM_MODEL    --body "openrouter/free"
 
   (no gh CLI? add them at Settings → Secrets and variables → Actions)
+EOF
+fi
+cat <<EOF
 
 Then commit and push:
 

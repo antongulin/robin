@@ -460,6 +460,7 @@ const emitPermissionWarning = (warnings) => {
 };
 
 let workflowChanged = false;
+let keptOwnSettings = false;
 if (isRobinSourceRepository) {
   warn("Robin source repository detected — leaving its self-test workflows untouched.");
   if (fs.existsSync(workflowPath) && robinReference.test(readWorkflow(workflowPath))) {
@@ -518,6 +519,7 @@ if (isRobinSourceRepository) {
     } else {
       info(`${relative(workflowPath)} is already current; its settings were kept.`);
     }
+    keptOwnSettings = normalize(readWorkflow(workflowPath)) !== normalize(workflow);
     emitPermissionWarning(edited.warnings);
   } else {
     // The canonical path wins for migration; otherwise only one Robin source is unambiguous.
@@ -579,11 +581,14 @@ if (isRobinSourceRepository) {
 } else if (customIdentityWorkflows.length > 0) {
   console.log("Keep your existing token setup. Docs: https://github.com/antongulin/robin/blob/main/docs/ADVANCED.md#custom-review-identity");
 } else {
-  console.log(`
-  1. Add three repository secrets (Settings → Secrets and variables → Actions):
+  const secretsStep = keptOwnSettings
+    ? "Your workflow kept its own settings and secrets. Check that each secret it uses exists in this repository (Settings → Secrets and variables → Actions)."
+    : `Add three repository secrets (Settings → Secrets and variables → Actions):
        LLM_API_KEY   — e.g. your OpenRouter key (sk-or-…)
        LLM_BASE_URL  — e.g. https://openrouter.ai/api/v1
-       LLM_MODEL     — e.g. openrouter/free
+       LLM_MODEL     — e.g. openrouter/free`;
+  console.log(`
+  1. ${secretsStep}
   2. Commit and push .github/workflows/robin.yml
      ${archivedWorkflowCount > 0 ? "Review and remove .github/robin-workflow-archive after confirming the migration." : workflowChanged ? "A canonical workflow was created." : "No workflow change was needed."}
   3. Open a PR — Robin reviews it automatically. Comment /robin to re-run.

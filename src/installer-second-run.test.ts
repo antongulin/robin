@@ -501,6 +501,20 @@ const cases: Case[] = [
     expectFiles: { "robin.yml": STARTER_WITH_BLOCK },
     expectArchive: { "robin.yml.disabled": QUOTED_LEGACY_V0 },
     outputContains: ["Preserved existing `with:` overrides from .github/workflows/robin.yml."] },
+  { name: "T21a does not ask for the starter secrets after keeping a customized workflow",
+    files: { "robin.yml": CUSTOM },
+    expectFiles: { "robin.yml": CUSTOM },
+    expectArchive: {},
+    outputContains: [
+      "Your workflow kept its own settings and secrets. Check that each secret it uses exists in this repository (Settings → Secrets and variables → Actions).",
+    ],
+    outputNotContains: ["openrouter/free", "three repository secrets"] },
+  { name: "T21b still lists the three secrets after keeping the unmodified starter",
+    files: { "robin.yml": STARTER },
+    expectFiles: { "robin.yml": STARTER },
+    expectArchive: {},
+    outputContains: ["three repository secrets", "openrouter/free"],
+    outputNotContains: ["kept its own settings"] },
 ];
 
 describe.each(installers)("%s installer second run", (_name, command, script) => {
