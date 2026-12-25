@@ -29,6 +29,7 @@ import {
   isContextLengthError,
   isRateLimitError,
   isRetriableLlmError,
+  isToolCalledDespiteNone,
   isToolChoiceRejection,
   isToolsUnsupportedError,
   isUnsupportedReasoningEffortError,
@@ -278,7 +279,7 @@ export class LLMClient {
   private responseFormat: "json_schema" | "json_object" | "none" = "json_schema";
   private tokenLimitParam: TokenLimitParam | undefined = "max_tokens";
   private droppedParams: DroppableRequestParam[] = [];
-  /** The provider rejected `tool_choice: "none"`; later no-tools requests omit `tools` instead. */
+  /** `tool_choice: "none"` failed at this provider; later no-tools requests omit `tools` instead. */
   private toolChoiceNoneRejected = false;
   /** Set once a leased account is refused; every later call repeats it without a request. */
   private refusal?: { status: number; error: LLMRequestError };
@@ -714,8 +715,11 @@ export class LLMClient {
   private applyToolChoiceFallback(error: unknown, request: ChatRequest): boolean {
     if (request.tool_choice !== "none" || !isToolChoiceRejection(error)) return false;
     this.toolChoiceNoneRejected = true;
+    const refused = isToolCalledDespiteNone(error)
+      ? `The model called a tool although tool_choice was "none", and the provider refused the answer (${providerFailureSummary(error)}).`
+      : `Provider rejected the tool_choice parameter (${providerFailureSummary(error)}).`;
     core.warning(
-      `Provider rejected the tool_choice parameter (${providerFailureSummary(error)}). Retrying once without tools and tool_choice and keeping that shape for later no-tools requests of this run.`
+      `${refused} Retrying once without tools and tool_choice and keeping that shape for later no-tools requests of this run.`
     );
     return true;
   }

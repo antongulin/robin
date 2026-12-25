@@ -2057,7 +2057,7 @@ class LLMClient {
     responseFormat = "json_schema";
     tokenLimitParam = "max_tokens";
     droppedParams = [];
-    /** The provider rejected `tool_choice: "none"`; later no-tools requests omit `tools` instead. */
+    /** `tool_choice: "none"` failed at this provider; later no-tools requests omit `tools` instead. */
     toolChoiceNoneRejected = false;
     /** Set once a leased account is refused; every later call repeats it without a request. */
     refusal;
@@ -2422,7 +2422,10 @@ class LLMClient {
         if (request.tool_choice !== "none" || !(0, llm_retry_1.isToolChoiceRejection)(error))
             return false;
         this.toolChoiceNoneRejected = true;
-        core.warning(`Provider rejected the tool_choice parameter (${providerFailureSummary(error)}). Retrying once without tools and tool_choice and keeping that shape for later no-tools requests of this run.`);
+        const refused = (0, llm_retry_1.isToolCalledDespiteNone)(error)
+            ? `The model called a tool although tool_choice was "none", and the provider refused the answer (${providerFailureSummary(error)}).`
+            : `Provider rejected the tool_choice parameter (${providerFailureSummary(error)}).`;
+        core.warning(`${refused} Retrying once without tools and tool_choice and keeping that shape for later no-tools requests of this run.`);
         return true;
     }
     async applyReasoningFallback(error, fallbackReason) {
@@ -2911,6 +2914,7 @@ exports.isUnsupportedReasoningEffortError = isUnsupportedReasoningEffortError;
 exports.isInvalidReasoningEffortError = isInvalidReasoningEffortError;
 exports.findUnsupportedRequestParam = findUnsupportedRequestParam;
 exports.isToolsUnsupportedError = isToolsUnsupportedError;
+exports.isToolCalledDespiteNone = isToolCalledDespiteNone;
 exports.isToolChoiceRejection = isToolChoiceRejection;
 exports.isContextLengthError = isContextLengthError;
 exports.isCancellationError = isCancellationError;
@@ -3190,8 +3194,22 @@ function isToolsUnsupportedError(error) {
     return TOOLS_UNSUPPORTED_PHRASES.some((pattern) => pattern.test(message));
 }
 /**
- * True when a 400/422 names `tool_choice`, e.g. a provider that supports only `"auto"` rejecting
- * `"none"`. Only meaningful for a request that sent `tool_choice`.
+ * True when a 400/422 says the model called a tool although the request said `tool_choice: "none"`.
+ * Groq answers so, with the code `tool_use_failed` that it also uses for other failures, so only
+ * the wording tells. Only meaningful for a request that sent `tool_choice: "none"`.
+ */
+function isToolCalledDespiteNone(error) {
+    if (!error || typeof error !== "object")
+        return false;
+    const status = Number(error.status);
+    if (status !== 400 && status !== 422)
+        return false;
+    return /\btool choice is none\b/i.test(errorMessage(error));
+}
+/**
+ * True when a 400/422 is about `tool_choice`: the provider names the field, e.g. one that supports
+ * only `"auto"` rejecting `"none"`, or the model called a tool despite `"none"`. Leaving the tools
+ * out answers both. Only meaningful for a request that sent `tool_choice`.
  */
 function isToolChoiceRejection(error) {
     if (!error || typeof error !== "object")
@@ -3199,7 +3217,8 @@ function isToolChoiceRejection(error) {
     const { status, param } = error;
     if (Number(status) !== 400 && Number(status) !== 422)
         return false;
-    return /\btool_choice\b/i.test(`${typeof param === "string" ? param : ""} ${errorMessage(error)}`);
+    return isToolCalledDespiteNone(error) ||
+        /\btool_choice\b/i.test(`${typeof param === "string" ? param : ""} ${errorMessage(error)}`);
 }
 const CONTEXT_LENGTH_PHRASES = /\b(?:context[_\s-]?length(?:[_\s-]?exceeded)?|context[_\s-]window|maximum\s+context|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+(?:input\s+)?tokens|reduce\s+the\s+length\s+of\s+the\s+(?:messages|prompt|input)|exceeds?\s+(?:the\s+)?(?:model'?s?\s+)?(?:maximum|max)\s+(?:context|input|prompt|token)|request\s+entity\s+too\s+large|payload\s+too\s+large)/i;
 /** Bounded cause-chain walk: wrappers keep the native provider error in `cause`. */

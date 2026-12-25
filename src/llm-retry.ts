@@ -317,14 +317,28 @@ export function isToolsUnsupportedError(error: unknown): boolean {
 }
 
 /**
- * True when a 400/422 names `tool_choice`, e.g. a provider that supports only `"auto"` rejecting
- * `"none"`. Only meaningful for a request that sent `tool_choice`.
+ * True when a 400/422 says the model called a tool although the request said `tool_choice: "none"`.
+ * Groq answers so, with the code `tool_use_failed` that it also uses for other failures, so only
+ * the wording tells. Only meaningful for a request that sent `tool_choice: "none"`.
+ */
+export function isToolCalledDespiteNone(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const status = Number((error as { status?: unknown }).status);
+  if (status !== 400 && status !== 422) return false;
+  return /\btool choice is none\b/i.test(errorMessage(error));
+}
+
+/**
+ * True when a 400/422 is about `tool_choice`: the provider names the field, e.g. one that supports
+ * only `"auto"` rejecting `"none"`, or the model called a tool despite `"none"`. Leaving the tools
+ * out answers both. Only meaningful for a request that sent `tool_choice`.
  */
 export function isToolChoiceRejection(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const { status, param } = error as { status?: unknown; param?: unknown };
   if (Number(status) !== 400 && Number(status) !== 422) return false;
-  return /\btool_choice\b/i.test(`${typeof param === "string" ? param : ""} ${errorMessage(error)}`);
+  return isToolCalledDespiteNone(error) ||
+    /\btool_choice\b/i.test(`${typeof param === "string" ? param : ""} ${errorMessage(error)}`);
 }
 
 const CONTEXT_LENGTH_PHRASES =
