@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.14.1](https://github.com/antongulin/robin/compare/v2.14.0...v2.14.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** update undici and form-data ([#177](https://github.com/antongulin/robin/issues/177)) ([38223f5](https://github.com/antongulin/robin/commit/38223f5d6384cd8eb72793ae489a85c05725735a)), closes [#161](https://github.com/antongulin/robin/issues/161)
+* **install:** recognize a quoted Robin line and fit the closing text to a kept workflow ([#178](https://github.com/antongulin/robin/issues/178)) ([2f2f5ce](https://github.com/antongulin/robin/commit/2f2f5cef5947968ed3f714e13a76786cf2829033)), closes [#160](https://github.com/antongulin/robin/issues/160)
+* **llm:** keep the agent review when the model calls a tool in the final answer ([#180](https://github.com/antongulin/robin/issues/180)) ([25dc482](https://github.com/antongulin/robin/commit/25dc482a0fd0e07a91df1dac311371aa08cdb543)), closes [#175](https://github.com/antongulin/robin/issues/175)
+* **llm:** stop early at Anthropic's monthly spend cap ([#179](https://github.com/antongulin/robin/issues/179)) ([2162f15](https://github.com/antongulin/robin/commit/2162f15531a72d8a666b740f0f4badd70e013da2)), closes [#169](https://github.com/antongulin/robin/issues/169)
+
+
+### Documentation
+
+* **advanced:** name Anthropic's spend cap among the permanent 429s ([c56dd75](https://github.com/antongulin/robin/commit/c56dd75546e53edbabec9e7477e24f773e560992)), closes [#169](https://github.com/antongulin/robin/issues/169)
+* say what Claude and GPT-6 do with limits, timeouts and addresses ([beac9d7](https://github.com/antongulin/robin/commit/beac9d72bde3f4ba40b58a4c95196115fbf4d9cf)), closes [#169](https://github.com/antongulin/robin/issues/169)
+* say what happens when the model calls a tool in the final answer ([7be5038](https://github.com/antongulin/robin/commit/7be5038bed145369cc748be28f6f52cd71bb6e22)), closes [#175](https://github.com/antongulin/robin/issues/175)
+
 ## [2.14.0](https://github.com/antongulin/robin/compare/v2.13.7...v2.14.0) (2026-12-24)
 
 
