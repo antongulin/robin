@@ -11,6 +11,9 @@ import { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { sseMessage } = require("../testdata/anthropic-sse.cjs");
+
 jest.setTimeout(30_000);
 
 const BUNDLE = join(__dirname, "..", "dist", "index.js");
@@ -58,10 +61,30 @@ beforeAll(() => {
   mkdirSync(join(fixtures, "repo-head"));
   writeFileSync(join(fixtures, "repo-head", "a.ts"), "export const a = 1;\n");
   execFileSync("tar", ["-czf", "repo.tgz", "repo-head"], { cwd: fixtures });
-  writeFileSync(join(fixtures, "reroute.cjs"), `const https = require("https"), { request } = https;
+  writeFileSync(join(fixtures, "reroute.cjs"), `const https = require("https"), net = require("net"), { request } = https;
     const { REROUTE_HOST, REROUTE_PORT: port } = process.env;
     https.request = (options, ...rest) => request(options.hostname === REROUTE_HOST
-      ? { ...options, host: "localhost", hostname: "localhost", port, path: "/a" + options.path } : options, ...rest);`);
+      ? { ...options, host: "localhost", hostname: "localhost", port, path: "/a" + options.path } : options, ...rest);
+    // The Claude SDK uses the global fetch, which does not go through https.request.
+    const send = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const url = new URL(input);
+      if (url.hostname !== REROUTE_HOST) return send(input, init);
+      url.host = "localhost:" + port;
+      url.pathname = "/a" + url.pathname;
+      return send(url, init);
+    };
+    // Every connection, whichever API opens it: a host that was not rerouted stops here and fails the test.
+    const { connect } = net.Socket.prototype;
+    net.Socket.prototype.connect = function (...args) {
+      const [first, second] = Array.isArray(args[0]) ? args[0] : args;
+      const host = typeof first === "object" ? first.host : second;
+      if (typeof host === "string" && !["localhost", "127.0.0.1", "::1"].includes(host)) {
+        console.error("Blocked a connection that would leave this machine: " + host);
+        throw new Error("blocked");
+      }
+      return connect.apply(this, args);
+    };`);
 });
 afterAll(() => { if (fixtures) rmSync(fixtures, { recursive: true, force: true }); });
 
@@ -192,6 +215,7 @@ async function run(scenario: Scenario = {}) {
     clearTimeout(hung);
     const exitedAt = Date.now();
     expect(unexpected).toEqual([]);
+    expect(log).not.toContain("Blocked a connection");
     // Lets the servers see how their last connections ended.
     await new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -546,5 +570,37 @@ test("a leased GPT-6 account reviews through the Responses API over a tool turn"
     { type: "function_call_output", call_id: "call_1", output: expect.stringContaining("export const a = 1;") }]);
   expect(result.outcomes).toEqual([["a", "completed", null]]);
   expect(result.releases[0].json.usage).toMatchObject({ requests: 2, input_tokens: 250, cached_input_tokens: 90, output_tokens: 10 });
+  result.expectNoLeaks();
+});
+
+test("a leased Claude account reviews through the Messages API over a tool turn", async () => {
+  const turn = (stop_reason: string, content: object[], input_tokens: number, cache_creation_input_tokens: number, cache_read_input_tokens: number): Reply => ({
+    headers: { "content-type": "text/event-stream" },
+    body: sseMessage({ stop_reason, content, usage: { input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens: 5 } }),
+  });
+  const toolTurn = [{ type: "thinking", thinking: "", signature: "fixture-signature" },
+    { type: "tool_use", id: "toolu_1", name: "read_file", input: { path: "a.ts" } }];
+  const result = await run({
+    officialHost: "api.anthropic.com",
+    inputs: { "agent-mode": "auto" },
+    lease: (_n, context) => {
+      const reply = lease("a", "high")(context);
+      return { ...reply, body: { ...(reply.body as object), base_url: "https://api.anthropic.com/v1", model: "claude-opus-5-6" } };
+    },
+    model: (_account, n) => n === 1
+      ? turn("tool_use", toolTurn, 100, 40, 0)
+      : turn("end_turn", [{ type: "text", text: CLEAN_REVIEW }], 10, 0, 140),
+  });
+
+  expect(result.code).toBe(0);
+  const calls = result.modelCalls("a");
+  const sent = ["/a/v1/messages", `Bearer ${KEYS.a}`, "high"];
+  expect(calls.map((call) => [call.path, call.headers.authorization, call.json.output_config?.effort])).toEqual([sent, sent]);
+  expect(calls[1].json.messages.slice(-2)).toEqual([
+    { role: "assistant", content: toolTurn },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: expect.stringContaining("export const a = 1;") }] },
+  ]);
+  expect(result.outcomes).toEqual([["a", "completed", null]]);
+  expect(result.releases[0].json.usage).toMatchObject({ requests: 2, input_tokens: 290, cached_input_tokens: 140, output_tokens: 10 });
   result.expectNoLeaks();
 });

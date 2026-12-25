@@ -5,6 +5,7 @@ import * as core from "@actions/core";
 import { OpenAI } from "openai";
 import { ChatMessage, CompletionLengthError, CompletionRefusedError, LLMRequestError, ToolDefinition } from "./llm-client";
 import { createLLMClient } from "./llm-factory";
+import { LlmRequestCancelledError } from "./llm-retry";
 import { OpenAIResponsesClient } from "./openai-responses-client";
 import { REVIEW_JSON_SCHEMA } from "./prompts/review-schema";
 import { UsageLedger } from "./usage-report";
@@ -31,7 +32,7 @@ const reply = (output: object[], extra: object = {}) => json(200, { id: "resp_1"
 const failure = (status: number, error: object) => json(status, { error: { message: "synthetic", type: "invalid_request_error", param: null, code: null, ...error } });
 
 interface Options { effort?: string; cap?: number; budget?: number; leased?: boolean; baseUrl?: string }
-function offline(handler: (index: number) => Response, options: Options = {}) {
+function offline(handler: (index: number, signal: AbortSignal) => Response | Promise<Response>, options: Options = {}) {
   const requests: { url: string; body: Record<string, any> }[] = [];
   const ledger = new UsageLedger([KEY]);
   ledger.configure({ requested_effort: { state: options.effort ? "configured" : "unset", value: options.effort ?? null } });
@@ -40,7 +41,7 @@ function offline(handler: (index: number) => Response, options: Options = {}) {
   const holder = client as unknown as { client: OpenAI };
   holder.client = new OpenAI({ baseURL: holder.client.baseURL, apiKey: KEY, maxRetries: 0, fetch: (async (url: unknown, init: any) => {
     requests.push({ url: String(url), body: JSON.parse(String(init.body)) });
-    return handler(requests.length - 1);
+    return handler(requests.length - 1, init.signal);
   }) as any });
   return { client, requests, totals: () => ledger.totalsSince(0), attempts: () => ledger.report().full.ledger };
 }
@@ -235,6 +236,20 @@ describe("errors", () => {
     expect(client.refusedStatus).toBe(refusedStatus);
     expect(totals()).toEqual({ requests: sent, input_tokens: null, cached_input_tokens: null, output_tokens: null });
     expect(error.message + logs()).not.toContain("PRIVATE_FAILURE");
+  });
+
+  test("a cancelled call ends without a retry and its token counts stay unknown", async () => {
+    const controller = new AbortController();
+    const { client, requests, totals, attempts } = offline((_index, signal) => new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      // Cancelled while the request is in flight: sent, and not yet answered.
+      setImmediate(() => controller.abort());
+    }));
+    await expect(client.chatWithTools([{ role: "user", content: "diff" }], tools, { signal: controller.signal }))
+      .rejects.toBeInstanceOf(LlmRequestCancelledError);
+    expect(requests).toHaveLength(1);
+    expect(totals()).toEqual({ requests: 1, input_tokens: null, cached_input_tokens: null, output_tokens: null });
+    expect(attempts()[0].usage.prompt_tokens).toEqual({ value: null, final: false, conflict: false });
   });
 
   test("a reply that never finished is asked for again, not used", async () => {

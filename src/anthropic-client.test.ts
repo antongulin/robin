@@ -226,6 +226,18 @@ describe("failures", () => {
     expect(own.requests).toHaveLength(2);
   });
 
+  test.each([["a leased client", true], ["any other client", false]])(
+    "a used-up monthly spend cap keeps the short schedule for %s", async (_name, leased) => {
+      const { client, requests, totals } = offline(() => new Response(JSON.stringify({ type: "error", error: {
+        type: "rate_limit_error", message: "synthetic", details: { error_code: "enforced_spend_limit_reached" },
+      } }), { status: 429, headers: { "content-type": "application/json" } }), { leased });
+      await expect(client.chatCompletion("system", "user")).rejects.toThrow("Provider rate limit exceeded (HTTP 429)");
+      expect(requests).toHaveLength(3);
+      expect(jest.mocked(delayMs).mock.calls.map(([ms]) => ms)).toEqual([2000, 4000]);
+      expect(client.refusedStatus).toBe(leased ? 429 : undefined);
+      expect(totals()).toEqual({ requests: 3, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 });
+    });
+
   test("a leased 400 about the request itself is no refusal", async () => {
     const { client } = offline(() => failure(400, "invalid_request_error", "max_tokens: Field required"), { leased: true });
     await expect(client.chatCompletion("system", "user")).rejects.toThrow("HTTP 400");
