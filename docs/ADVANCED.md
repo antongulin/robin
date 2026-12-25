@@ -861,8 +861,9 @@ client waits for whichever is longer, the scheduled delay or the clamped hint, a
 more than 60 seconds. A 429 whose provider `code` or `type` names a permanent condition
 (`insufficient_quota`, `billing_hard_limit_reached`, `billing_not_active`, or one of OpenAI's codes for
 [used-up credit or a spend limit](https://developers.openai.com/api/docs/guides/error-codes), such as
-`credit_balance_exhausted`) is not a capacity
-burst and keeps the ordinary schedule below, so a quota problem surfaces in seconds instead
+`credit_balance_exhausted`), or whose `error.details.error_code` is Anthropic's
+`enforced_spend_limit_reached` ([monthly spend cap](https://platform.claude.com/docs/en/api/rate-limits)),
+is not a capacity burst and keeps the ordinary schedule below, so a quota problem surfaces in seconds instead
 of after the full backoff. OpenRouter’s free daily quota (`free-models-per-day`) also keeps
 the ordinary schedule; its per-minute free limit keeps the rate-limit schedule. Other
 retriable failures keep the existing attempt count and linear waits (three attempts for a
