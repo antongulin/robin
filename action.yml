@@ -41,7 +41,7 @@ inputs:
     required: false
     default: ""
   max-output-tokens:
-    description: "Positive safe integer response cap, preserved across compatibility retries. Empty uses min(32000, floor(estimated-request-token-budget / 8)), at least 1, only while a numeric budget enables the guard; with the default off (or off explicitly) and no explicit cap, the provider/model default applies."
+    description: "Positive safe integer response cap, preserved across compatibility retries. Empty uses min(32000, floor(estimated-request-token-budget / 8)), at least 1, only while a numeric budget enables the guard; with the default off (or off explicitly) and no explicit cap, the provider/model default applies. Claude on Anthropic's address then gets 64000, because its API requires a cap."
     required: false
     default: ""
   reasoning-effort:
@@ -53,7 +53,7 @@ inputs:
     required: false
     default: "600000"
   llm-temperature:
-    description: "Sampling temperature for LLM requests, between 0 and 2. Default is 0.1 for near-deterministic reviews. Some models only accept a fixed value (for example Kimi requires 1)."
+    description: "Sampling temperature for LLM requests, between 0 and 2. Default is 0.1 for near-deterministic reviews. Some models only accept a fixed value (for example Kimi requires 1). Not sent to Claude on Anthropic's address or to OpenAI reasoning models, which reject it."
     required: false
     default: "0.1"
   max-comments:
